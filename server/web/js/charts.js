@@ -75,7 +75,7 @@ export function lineChart(canvas, opts) {
     const x = X(now - s);
     ctx.textAlign = s === opts.span ? 'left' : s === 0 ? 'right' : 'center';
     ctx.fillStyle = s === 0 ? C.now : C.label;
-    const lab = s === 0 ? 'now' : s >= 60 && s % 60 === 0 && opts.span > 300 ? `-${s / 60}m` : `-${s}s`;
+    const lab = s === 0 ? (opts.nowLabel || 'now') : s >= 60 && s % 60 === 0 && opts.span > 300 ? `-${s / 60}m` : `-${s}s`;
     ctx.fillText(lab, x, h - 7);
   }
   // 목표선
@@ -111,7 +111,8 @@ export function lineChart(canvas, opts) {
     ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke(); ctx.lineWidth = 1;
     ctx.restore();
     const last = sp[sp.length - 1];
-    ctx.beginPath(); ctx.arc(X(last[0]), Y(last[1]), 4.5, 0, Math.PI * 2);
+    const ly = Math.max(T, Math.min(T + ph, Y(last[1])));      // 수동 범위 밖이면 가장자리에
+    ctx.beginPath(); ctx.arc(X(last[0]), ly, 4.5, 0, Math.PI * 2);
     ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = '#181C21'; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
   }
   // 범례 (여러 장비)
@@ -281,4 +282,113 @@ export function onResize(el, fn) {
   const ro = new ResizeObserver(() => fn());
   ro.observe(el);
   return () => ro.disconnect();
+}
+
+/**
+ * XY 선 그래프 (캘리브레이션 — 2026-09-27)
+ *  opts.series  [{points: [[x, y], …], color, label, dash, dots, width}]
+ *  opts.xMin/xMax/yMin/yMax  고정 범위 (없으면 자료로)
+ *  opts.ref     'diag' = y=x 점선, 'zero' = y=0 굵은 선
+ *  opts.bands   [{x0, x1, color, label}] 세로 띠
+ *  opts.vlines  [{x, color, label}]
+ *  opts.xLabel / yLabel  축 단위 글자
+ */
+export function xyChart(canvas, opts) {
+  const { ctx, w, h } = fit(canvas, opts.height);
+  const bare = !!opts.bare;                        // 스파크라인 — 축·글자 없음
+  const L = bare ? 2 : 58, R = bare ? 2 : 16, T = bare ? 3 : 14, B = bare ? 3 : 28;
+  const pw = w - L - R, ph = h - T - B;
+  ctx.clearRect(0, 0, w, h);
+  const series = (opts.series || []).map(s => ({ ...s, pts: (s.points || []).filter(p => p && Number.isFinite(p[0]) && Number.isFinite(p[1])) }));
+  const all = series.flatMap(s => s.pts);
+  let x0 = opts.xMin, x1 = opts.xMax, y0 = opts.yMin, y1 = opts.yMax;
+  if (x0 === undefined) x0 = all.length ? Math.min(...all.map(p => p[0])) : 0;
+  if (x1 === undefined) x1 = all.length ? Math.max(...all.map(p => p[0])) : 1;
+  if (y0 === undefined || y1 === undefined) {
+    let lo = all.length ? Math.min(...all.map(p => p[1])) : -1, hi = all.length ? Math.max(...all.map(p => p[1])) : 1;
+    if (opts.ref === 'zero') { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (opts.symmetric) { const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1; lo = -m; hi = m; }
+    const pad = (hi - lo) * 0.1 || Math.abs(hi) * 0.1 || 0.1;
+    if (y0 === undefined) y0 = lo - pad;
+    if (y1 === undefined) y1 = hi + pad;
+  }
+  if (x1 <= x0) x1 = x0 + 1;
+  if (y1 <= y0) y1 = y0 + 1;
+  const ys = niceStep(y1 - y0, 4), xs = niceStep(x1 - x0, 6);
+  y0 = Math.floor(y0 / ys) * ys; y1 = Math.ceil(y1 / ys) * ys;
+  const X = x => L + ((x - x0) / (x1 - x0)) * pw;
+  const Y = y => T + ph - ((y - y0) / (y1 - y0)) * ph;
+
+  for (const b of opts.bands || []) {
+    ctx.fillStyle = b.color || 'rgba(224,185,60,.12)';
+    ctx.fillRect(X(Math.max(b.x0, x0)), T, X(Math.min(b.x1, x1)) - X(Math.max(b.x0, x0)), ph);
+    if (b.label) { ctx.fillStyle = '#EDCE6B'; ctx.font = "11px 'IBM Plex Sans KR', sans-serif"; ctx.textAlign = 'center';
+      ctx.textBaseline = 'top'; ctx.fillText(b.label, (X(b.x0) + X(Math.min(b.x1, x1))) / 2, T + 4); }
+  }
+  if (bare) {
+    if (opts.ref === 'zero' && y0 < 0 && y1 > 0) { ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(L, Y(0)); ctx.lineTo(L + pw, Y(0)); ctx.stroke(); }
+  } else {
+  ctx.font = C.font; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  const yd = Math.max(0, Math.min(4, -Math.floor(Math.log10(ys))));
+  for (let v = y0; v <= y1 + ys / 2; v += ys) {
+    const y = Math.round(Y(v)) + 0.5;
+    ctx.strokeStyle = (opts.ref === 'zero' && Math.abs(v) < ys / 2) || Math.abs(v - y0) < ys / 2 ? C.axis : C.grid;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke();
+    ctx.fillStyle = C.label; ctx.fillText((Math.abs(v) < ys / 1e6 ? 0 : v).toFixed(yd), L - 8, y);
+  }
+  ctx.textBaseline = 'alphabetic';
+  const xd = Math.max(0, Math.min(3, -Math.floor(Math.log10(xs))));
+  for (let v = Math.ceil(x0 / xs) * xs; v <= x1 + xs / 1e6; v += xs) {
+    ctx.textAlign = 'center'; ctx.fillStyle = C.label;
+    ctx.fillText((Math.abs(v) < xs / 1e6 ? 0 : v).toFixed(xd), X(v), h - 8);
+  }
+  if (opts.xLabel) { ctx.textAlign = 'right'; ctx.fillStyle = C.label; ctx.fillText(opts.xLabel, L + pw, h - 8 - 13); }
+  if (opts.yLabel) { ctx.textAlign = 'left'; ctx.fillStyle = C.label; ctx.textBaseline = 'top'; ctx.fillText(opts.yLabel, L + 4, T + 2); }
+  }
+  if (opts.ref === 'diag') {
+    ctx.setLineDash([5, 5]); ctx.strokeStyle = '#4E5866';
+    const a = Math.max(x0, y0), b = Math.min(x1, y1);
+    ctx.beginPath(); ctx.moveTo(X(a), Y(a)); ctx.lineTo(X(b), Y(b)); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (const v of opts.vlines || []) {
+    ctx.setLineDash([3, 4]); ctx.strokeStyle = v.color || '#EDCE6B';
+    ctx.beginPath(); ctx.moveTo(X(v.x), T); ctx.lineTo(X(v.x), T + ph); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (!all.length) {
+    ctx.fillStyle = C.label; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = "13px 'IBM Plex Sans KR', sans-serif";
+    ctx.fillText(opts.emptyText || '데이터 없음', L + pw / 2, T + ph / 2);
+    return;
+  }
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  for (const s of series) {
+    if (!s.pts.length) continue;
+    const col = s.color || '#E39A3B';
+    if (s.line !== false) {
+      ctx.setLineDash(s.dash || []); ctx.strokeStyle = col; ctx.lineWidth = s.width || 2; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      s.pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+      ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+    }
+    if (s.dots) {
+      ctx.fillStyle = col;
+      for (const p of s.pts) { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), s.dots, 0, Math.PI * 2); ctx.fill(); }
+    }
+    if (s.last) {
+      const p = s.pts[s.pts.length - 1];
+      ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 5, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = '#181C21'; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
+    }
+  }
+  ctx.restore();
+  const lab = series.filter(s => s.label);
+  if (lab.length > 1 || opts.legend) {
+    ctx.font = C.font; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    let x = L + 10 + (opts.yLabel ? ctx.measureText(opts.yLabel).width + 18 : 0);
+    for (const s of lab) {
+      ctx.fillStyle = s.color || '#E39A3B'; ctx.fillRect(x, T + 8, 14, 3);
+      ctx.fillStyle = '#C7CED8'; ctx.fillText(s.label, x + 18, T + 10);
+      x += 30 + ctx.measureText(s.label).width;
+    }
+  }
 }

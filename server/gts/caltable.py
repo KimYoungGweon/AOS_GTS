@@ -22,7 +22,15 @@ HV_DAC, HV_VS, CV_DAC = 0, 1, 4
 TYPES = (HV_DAC, HV_VS, CV_DAC)
 TYPE_NAME = {HV_DAC: "HV_DAC", HV_VS: "HV_VS", CV_DAC: "CV_DAC"}
 DAC_TYPES = (HV_DAC, CV_DAC)
-ADC_FS = {"ad7739": 65535, "mcp3202": 4095}
+# 2026-11-14: HV ADC = MCP3202(12 bit) 고정. AD7739 는 더 이상 쓰지 않는다
+ADC_FS = {"mcp3202": 4095}
+ADC = "mcp3202"
+# HV_ADC 선형 초기화 기본 2 점 (예상 ADC → 전압).  화면에서 바꾸면 data/cal/vs_init.json 이 우선
+VS_INIT_DEFAULT = dict(adc_min=200, adc_max=2000, v_min=30.0, v_max=170.0)
+# HV DAC 공칭 풀스케일 — 200 V 에 해당하는 DAC (2026-11-12: 65535 → 60000).
+# 선형 초기화 · 공칭 식 · 측정 계획의 목표 DAC 가 모두 이 값을 따른다.
+HV_V_MAX = 200.0
+HV_DAC_FS = 60000
 f32 = np.float32
 
 
@@ -134,16 +142,16 @@ def raw_for_sense(xs, ys, volt):
 
 def nominal_dac(t, v):
     if t == HV_DAC:
-        d = 65536.0 / 200.0 * v - 1
+        d = HV_DAC_FS / HV_V_MAX * v
     else:
         d = 65536.0 / 10.0 * (v + 5.0) - 1
     return int(max(0, min(65535, round(d))))
 
 
-def linear_tables(adc="ad7739"):
+def linear_tables(adc=ADC):
     fs = ADC_FS[adc]
     return {
-        HV_DAC: ([0.0, 200.0], [0, 65535]),
+        HV_DAC: ([0.0, HV_V_MAX], [0, HV_DAC_FS]),
         HV_VS: ([0, fs], [0.0, 200.0]),
         CV_DAC: ([-5.0, 5.0], [0, 65535]),
     }
@@ -193,7 +201,7 @@ def _sorted_unique(pairs):
     return sorted(d.items())
 
 
-def build(points, adc="ad7739", include_zero=True):
+def build(points, adc=ADC, include_zero=True):
     """측정점 → 새 테이블 3 종.
     points: [{target:'hv'|'cv', dac, meas, raw(hv만, 실수)}]
     @return {type: (xs, ys)}"""
@@ -215,12 +223,16 @@ def build(points, adc="ad7739", include_zero=True):
 
 
 def merge(old, new):
-    """일부 구간 보정: 새 테이블 X 범위 안의 기존 포인트는 버리고, 밖은 유지.
+    """일부 구간 보정: 새 테이블 X (또는 Y) 범위 안의 기존 포인트는 버리고, 밖은 유지.
     기존 테이블의 0 기준점(X=0)은 항상 유지.  @return (xs, ys, info)"""
     oxs, oys = old
     nxs, nys = new
     lo, hi = min(nxs), max(nxs)
-    kept = [(x, y) for x, y in zip(oxs, oys) if not (lo <= x <= hi) or x == 0]
+    ylo, yhi = min(nys), max(nys)
+    # X 로도 Y 로도 새 구간에 걸치는 기존 점은 버린다 — 같은 DAC 를 다시 잰 점이 측정 잡음으로
+    # 구간 경계 바로 밖에 떨어져 남으면 Y 가 겹쳐 역전이 생긴다
+    kept = [(x, y) for x, y in zip(oxs, oys)
+            if (not (lo <= x <= hi) and not (ylo <= y <= yhi)) or x == 0]
     removed = len(oxs) - len(kept)
     merged = _sorted_unique(kept + list(zip(nxs, nys)))
     xs, ys = map(list, zip(*merged))
@@ -244,7 +256,7 @@ def check(t, xs, ys, no_max=101, partial_old=None):
     # 공칭 식 대비 편차
     if is_dac(t):
         dev = [x - _nominal_v(t, y) for x, y in zip(xs, ys) if y > 0]
-        lim = 5.0 if t == HV_DAC else 0.5
+        lim = 20.0 if t == HV_DAC else 0.5            # 2026-11-12: HV 5 → 20 V (자동 중단 한계와 같게)
     else:
         fs = xs[-1] if xs else 1
         dev = []
@@ -261,7 +273,7 @@ def check(t, xs, ys, no_max=101, partial_old=None):
             if x in (lo, hi):
                 if is_dac(t):
                     pred = fw_dac(oxs, oys, x)
-                    worst = max(worst, abs(pred - y) / (65535 / (200 if t == HV_DAC else 10)))
+                    worst = max(worst, abs(pred - y) / (HV_DAC_FS / HV_V_MAX if t == HV_DAC else 65535 / 10))
                 else:
                     worst = max(worst, abs(fw_sense(oxs, oys, x) - y))
         warn = worst > (0.5 if t != CV_DAC else 0.05)
@@ -271,7 +283,7 @@ def check(t, xs, ys, no_max=101, partial_old=None):
 
 def _nominal_v(t, dac):
     if t == HV_DAC:
-        return (dac + 1) * 200.0 / 65536.0
+        return dac * HV_V_MAX / HV_DAC_FS
     return (dac + 1) * 10.0 / 65536.0 - 5.0
 
 

@@ -1,0 +1,10 @@
+15:00:50 **** Incremental Build of configuration Debug for project AOS_H753_V2 ****
+make -j15 all 
+arm-none-eabi-size  AOS_H753_V2.elf 
+   text	   data	    bss	    dec	    hex	filename
+ 102092	    472	  58096	 160660	  27394	AOS_H753_V2.elf
+Finished building: default.size.stdout
+ 
+
+15:00:51 Build Finished. 0 errors, 0 warnings. (took 136ms)
+

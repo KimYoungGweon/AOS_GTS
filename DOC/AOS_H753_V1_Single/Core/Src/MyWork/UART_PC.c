@@ -104,6 +104,11 @@ void RxMessage_CTL_PC(void) {
 			///////////////////////
 
 
+		case CMD_NET_STATUS:	// 2026-10-17 ESP32 → 서버 연결 상태 (1초 주기, 응답·부저 없음)
+			MData.NetStatus = RxQue1.data[add++];
+			MData.TM.net_age = 0;
+			break;
+
 		case CMD_BIAS_ONOFF:
 			MData.BIAS_OnOff = RxQue1.data[add++];
 			DO_BIAS(MData.BIAS_OnOff);
@@ -487,75 +492,17 @@ void RxMessage_CTL_PC(void) {
 			break;
 
 		case CMD_CAL_WRITE:
+			/* 2026-09-27: u8 type, u8 No, No × 6 B.
+			 * 예전에는 No 를 검사하지 않아 CAL_NO 를 넘기면 RAM 을 덮어썼고, type 5 는 무시했다.
+			 * 이제 CAL_Table_Write() 가 검사 → EEPROM 기록·검증 → 성공했을 때만 RAM 을 바꾼다.
+			 * 응답은 없다 (서버가 0xA1 로 되읽어 확인). No = 0 이면 F/W 기본값으로 되돌림. */
 			CAL_Type = RxQue1.data[add++];
-			switch (CAL_Type) {
-			case 0:
-				CSET.No = RxQue1.data[add++];
-				for (u8 i = 0; i < CSET.No; i++) {
-					for (u8 j = 0; j < 4; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSET.X[i], &inB, 4);
-
-					for (u8 j = 0; j < 2; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSET.Y[i], &inB, 2);
-				}
-				break;
-			case 1:
-				CSENSE_VS.No = RxQue1.data[add++];
-				for (u8 i = 0; i < CSENSE_VS.No; i++) {
-					for (u8 j = 0; j < 2; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSENSE_VS.X[i], &inB, 2);
-
-					for (u8 j = 0; j < 4; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSENSE_VS.Y[i], &inB, 4);
-				}
-				break;
-			case 2:
-				CSENSE_IS.No = RxQue1.data[add++];
-				for (u8 i = 0; i < CSENSE_IS.No; i++) {
-					for (u8 j = 0; j < 2; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSENSE_IS.X[i], &inB, 2);
-
-					for (u8 j = 0; j < 4; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSENSE_IS.Y[i], &inB, 4);
-				}
-				break;
-			case 3:
-				CSENSE_FAN_VS.No = RxQue1.data[add++];
-				for (u8 i = 0; i < CSENSE_FAN_VS.No; i++) {
-					for (u8 j = 0; j < 2; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSENSE_FAN_VS.X[i], &inB, 2);
-
-					for (u8 j = 0; j < 4; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSENSE_FAN_VS.Y[i], &inB, 4);
-				}
-				break;
-			case 4:
-				CSET_CV.No = RxQue1.data[add++];
-				for (u8 i = 0; i < CSET_CV.No; i++) {
-					for (u8 j = 0; j < 4; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSET_CV.X[i], &inB, 4);
-
-					for (u8 j = 0; j < 2; j++)
-						inB[j] = RxQue1.data[add++];
-					memcpy(&CSET_CV.Y[i], &inB, 2);
-				}
-				break;
-			}
-			CAL_Data_Write(CAL_Type);
-			CAL_Data_Read(CAL_Type);
+			if (RxQue1.size >= 2)
+				CAL_Table_Write(CAL_Type, &RxQue1.data[add], (u16)(RxQue1.size - 1));
 			break;
 		case CMD_CAL_QUERY:
+			/* RAM 테이블을 회신 (RAM 은 EEPROM 기록이 검증된 뒤에만 바뀐다) */
 			CAL_Type = RxQue1.data[add++];
-			CAL_Data_Read(CAL_Type);
 			TxMessage_CTL_PC(CMD_CAL_QUERY);
 			break;
 		}
@@ -945,69 +892,9 @@ u8 no=0;
 			break;
 
 		case CMD_CAL_QUERY:
+			/* u8 type, u8 No, No × 6 B — type 0~5 모두 (예전엔 type 5 누락) */
 			SOut[add++] = CAL_Type;
-			switch (CAL_Type) {
-			case 0:
-				SOut[add++] = CSET.No;
-				for (u8 i = 0; i < CSET.No; i++) {
-					memcpy(&inB, &CSET.X[i], 4);
-					for (u8 j = 0; j < 4; j++)
-						SOut[add++] = inB[j];
-
-					memcpy(&inB, &CSET.Y[i], 2);
-					for (u8 j = 0; j < 2; j++)
-						SOut[add++] = inB[j];
-				}
-				break;
-			case 1:
-				SOut[add++] = CSENSE_VS.No;
-				for (u8 i = 0; i < CSENSE_VS.No; i++) {
-					memcpy(&inB, &CSENSE_VS.X[i], 2);
-					for (u8 j = 0; j < 2; j++)
-						SOut[add++] = inB[j];
-
-					memcpy(&inB, &CSENSE_VS.Y[i], 4);
-					for (u8 j = 0; j < 4; j++)
-						SOut[add++] = inB[j];
-				}
-				break;
-			case 2:
-				SOut[add++] = CSENSE_IS.No;
-				for (u8 i = 0; i < CSENSE_IS.No; i++) {
-					memcpy(&inB, &CSENSE_IS.X[i], 2);
-					for (u8 j = 0; j < 2; j++)
-						SOut[add++] = inB[j];
-
-					memcpy(&inB, &CSENSE_IS.Y[i], 4);
-					for (u8 j = 0; j < 4; j++)
-						SOut[add++] = inB[j];
-				}
-				break;
-			case 3:
-				SOut[add++] = CSENSE_FAN_VS.No;
-				for (u8 i = 0; i < CSENSE_FAN_VS.No; i++) {
-					memcpy(&inB, &CSENSE_FAN_VS.X[i], 2);
-					for (u8 j = 0; j < 2; j++)
-						SOut[add++] = inB[j];
-
-					memcpy(&inB, &CSENSE_FAN_VS.Y[i], 4);
-					for (u8 j = 0; j < 4; j++)
-						SOut[add++] = inB[j];
-				}
-				break;
-			case 4:
-				SOut[add++] = CSET_CV.No;
-				for (u8 i = 0; i < CSET_CV.No; i++) {
-					memcpy(&inB, &CSET_CV.X[i], 4);
-					for (u8 j = 0; j < 4; j++)
-						SOut[add++] = inB[j];
-
-					memcpy(&inB, &CSET_CV.Y[i], 2);
-					for (u8 j = 0; j < 2; j++)
-						SOut[add++] = inB[j];
-				}
-				break;
-			}
+			add += CAL_Pack(CAL_Type, &SOut[add]);
 			break;
 	}
 
@@ -1068,6 +955,8 @@ u8 d;
 				RxQue1.count = 0;
 				if (RxQue1.size == 0)
 					RxQue1.status = eCMD_CS;
+				else if (RxQue1.size > CMD_QUEUE_SIZE)	/* 2026-09-27: data[] 넘침 방지 */
+					RxQue1.status = eCMD_STX;
 				break;
 
 			case eCMD_DATA:

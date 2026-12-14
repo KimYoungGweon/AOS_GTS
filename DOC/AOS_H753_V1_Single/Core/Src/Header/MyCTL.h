@@ -98,6 +98,9 @@ typedef struct
 	u16 wait_delay_cnt;
 
 	u16 uart_err_check;
+
+	u16 net_led;		// 2026-10-17 YELLOW LED 점멸 주기
+	u16 net_age;		// 2026-10-17 마지막 CMD_NET_STATUS 이후 경과 [ms]
 }__tm;
 
 
@@ -558,6 +561,8 @@ typedef struct
    	u16			UART_RECOVER_Count;
 
    	u8			MODULATED_MODE;
+
+   	u8			NetStatus;		// 2026-10-17 ESP32 가 보낸 서버 연결 상태 (0=Off, 1=Blink)
    	u8			SN;
 
 

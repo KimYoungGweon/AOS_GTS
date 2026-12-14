@@ -346,6 +346,28 @@ AOS_CAL_RESP = (A_CAL_TABLE, A_CAL_SENSE, A_CAL_ADC_RAW)
 # 캘리브레이션 중인 AOS — 콘솔/웹의 파라미터 변경을 막는다 (gts/cal.py 가 관리)
 CAL_BLOCK: set = set()
 
+# heatmap 측정 0x50~0x5B (2026-09-27, 브리지 aos_hmap.c ↔ STM32 0x85~0x8F · gts/hmaprun.py)
+A_HMAP_CFG_Q = 0x50     # S→A  0            → 0x51
+A_HMAP_CFG = 0x51       # A→S 240  STM32 __hmap_cfg 그대로
+A_HMAP_CFG_SET = 0x52   # S→A 240           → 0x51
+A_HMAP_CFG_SAVE = 0x53  # S→A  0            → 0x51
+A_HMAP_SAMPLE = 0x54    # S→A  N  u8 n, u8 rsv, n×{hv,frq,duty,lff} f32  → 0x57
+A_HMAP_START = 0x55     # S→A  4  u8 mode(0 full,1 hour1,2 sample), pad[3] → 0x57
+A_HMAP_CTRL = 0x56      # S→A  4  u8 action(0 abort,1 pause,2 resume), pad[3] → 0x57
+A_HMAP_STATUS = 0x57    # A→S 20  STM32 0x8E 그대로
+A_HMAP_QUERY = 0x58     # S→A  0            → 0x57
+A_HMAP_DATA = 0x59      # A→S  u16 hseq, u16 rsv, STM32 0x86 (u8 sy,sx, u16 ncv,nlfv, u8 hy,hx, u16×n)
+A_HMAP_ACK = 0x5A       # S→A  4  u16 hseq, u16 rsv   (0x59 · 0x5B 재전송 중지)
+A_HMAP_DONE = 0x5B      # A→S 12  u16 hseq, u16 rsv, STM32 0x85 (u8 status, rsv, u16 lines, u32 ms)
+A_CUR_BATCH = 0x5C      # A→S 48  aos_cur_batch_t — 100 ms 전류 10점 (2026-10-24)
+A_BIAS = 0x5C           # S→A  4  u8 op(0 off, 1 on, 2 Ion Detection Bias 시퀀스), pad[3] → ACK (STM32 0x91)
+AOS_HMAP_STATUS_FMT = "<BBHHH4BIBBH"
+assert struct.calcsize(AOS_HMAP_STATUS_FMT) == 20
+AOS_HMAP_RESP = (A_HMAP_CFG, A_HMAP_STATUS, A_HMAP_DATA, A_HMAP_DONE)
+AOS_FLAG_HMAP_RUN = 1 << 4
+# 장비가 heatmap 측정 중인 AOS — 콘솔/웹 파라미터 변경 거부 (gts/hmaprun.py 가 관리)
+HMAP_BLOCK: set = set()
+
 AOS_CMD_NAME = {
     A_HELLO: "HELLO", A_ACK: "ACK", A_EVENT: "EVENT", A_PING: "PING",
     A_DISCOVER: "DISCOVER", A_PARAM_SET: "PARAM_SET", A_LF_MODE: "LF_MODE",
@@ -354,6 +376,11 @@ AOS_CMD_NAME = {
     A_CAL_MODE: "CAL_MODE", A_CAL_WRITE: "CAL_WRITE", A_CAL_QUERY: "CAL_QUERY",
     A_CAL_TABLE: "CAL_TABLE", A_CAL_SENSE_Q: "CAL_SENSE_Q", A_CAL_SENSE: "CAL_SENSE",
     A_CAL_DAC_RAW: "CAL_DAC_RAW", A_CAL_ADC_RAW_Q: "CAL_ADC_RAW_Q", A_CAL_ADC_RAW: "CAL_ADC_RAW",
+    A_HMAP_CFG_Q: "HMAP_CFG_Q", A_HMAP_CFG: "HMAP_CFG", A_HMAP_CFG_SET: "HMAP_CFG_SET",
+    A_HMAP_CFG_SAVE: "HMAP_CFG_SAVE", A_HMAP_SAMPLE: "HMAP_SAMPLE", A_HMAP_START: "HMAP_START",
+    A_HMAP_CTRL: "HMAP_CTRL", A_HMAP_STATUS: "HMAP_STATUS", A_HMAP_QUERY: "HMAP_QUERY",
+    A_HMAP_DATA: "HMAP_DATA", A_HMAP_ACK: "HMAP_ACK", A_HMAP_DONE: "HMAP_DONE", A_BIAS: "BIAS",
+    A_CUR_BATCH: "CUR_BATCH",
 }
 
 AOS_EVENT_NAME = {0x01: "BOOT", 0x20: "PARAM_APPLY", 0x21: "POINT",
@@ -362,6 +389,10 @@ AOS_EVENT_NAME = {0x01: "BOOT", 0x20: "PARAM_APPLY", 0x21: "POINT",
 # aos_params_t (26 byte) — 콘솔 AOS_PARAMS(0xC3) 와 바이트 배치가 같다
 AOS_PARAMS_FMT = "<6f2B"
 assert struct.calcsize(AOS_PARAMS_FMT) == 26, struct.calcsize(AOS_PARAMS_FMT)
+
+# aos_cur_batch_t (48 byte) — u32 ts, u16 n, u16 period_ms, 20×u16 cur  (2026-10-24)
+AOS_CUR_BATCH_FMT = "<IHH20H"
+assert struct.calcsize(AOS_CUR_BATCH_FMT) == 48, struct.calcsize(AOS_CUR_BATCH_FMT)
 
 # aos_status_t (24 byte)
 AOS_STATUS_FMT = "<II4HIBbH"
@@ -938,6 +969,10 @@ class ConsoleProtocol(asyncio.DatagramProtocol):
             log("MAP", f"AOS {dev.did} 캘리브레이션 중 — {CONSOLE_CMD_NAME.get(cmd, hex(cmd))} 거부")
             self.nak(sess, DEV_AOS, dev.did, seq, cmd, ERR_BUSY)
             return
+        if dev.did in HMAP_BLOCK and cmd in (C_AOS_SET_PARAM, C_AOS_SET_LF_MODE, C_AOS_SET_LF_SHAPE):
+            log("MAP", f"AOS {dev.did} heatmap 측정 중 — {CONSOLE_CMD_NAME.get(cmd, hex(cmd))} 거부")
+            self.nak(sess, DEV_AOS, dev.did, seq, cmd, ERR_BUSY)
+            return
 
         if cmd == C_AOS_SET_PARAM:
             # u8 param_id, u8 pad[3], f32 value — 8 byte 그대로 통과
@@ -1106,6 +1141,19 @@ class AosProtocol(asyncio.DatagramProtocol):
                 log("AOS", f"HELLO DID={dev.did} (짧은 payload) from {addr[0]}")
             self.ack(dev, cmd, f["seq"])
 
+        elif cmd == A_CUR_BATCH:           # 2026-10-24: 100 ms 전류 10점 — 라이브 ring 에만 (DB 저장 안 함)
+            if len(f["payload"]) >= 48:
+                v = struct.unpack(AOS_CUR_BATCH_FMT, f["payload"][:48])
+                n = min(v[1], 20)
+                dev.cur_batch_count = getattr(dev, "cur_batch_count", 0) + 1
+                if dev.cur_batch_count == 1 or dev.cur_batch_count % 60 == 0:
+                    log("AOS", f"CUR_BATCH DID={dev.did} #{dev.cur_batch_count} n={n} "
+                               f"period={v[2]}ms last={v[3 + n - 1] if n else '-'}")
+                _emit("aos_cur_batch", dev, v[2], list(v[3:3 + n]))
+            else:
+                log("AOS", f"CUR_BATCH DID={dev.did} 짧은 payload {len(f['payload'])}B")
+            self.ack(dev, cmd, f["seq"])
+
         elif cmd == A_EVENT:
             if len(f["payload"]) >= 16:
                 _ts, code, _rsv, a, _b = struct.unpack("<IHHII", f["payload"][:16])
@@ -1126,6 +1174,11 @@ class AosProtocol(asyncio.DatagramProtocol):
 
         elif cmd in AOS_CAL_RESP:          # 캘리브레이션 응답 — ACK 없이 gts/cal.py 로
             _emit("aos_cal", dev, cmd, f["seq"], bytes(f["payload"]))
+
+        elif cmd in AOS_HMAP_RESP:         # heatmap 측정 — 0x59/0x5B 의 ACK(0x5A) 는 gts/hmaprun.py 가 적재 뒤에
+            if cmd == A_HMAP_DATA and LOG_HEX:
+                log("AOS", f"DID={dev.did} HMAP_DATA {len(f['payload'])}B")
+            _emit("aos_hmap", dev, cmd, f["seq"], bytes(f["payload"]))
 
         else:
             log("AOS", f"DID={dev.did} {name} seq={f['seq']} size={len(f['payload'])}")

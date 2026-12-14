@@ -33,6 +33,7 @@ from .auth import Principal, need
 from .control import ControlError
 from .db import store
 from .runs import RunError
+from . import hmaprun
 
 app = FastAPI(title="GTS API", version="1.0",
               description="AOS Gas Training System — DB/제어 API.  인증: Bearer 토큰 (read/control/admin)")
@@ -106,7 +107,8 @@ def aos_view(did):
     run = RUN_PROG.get(did)
     d = dict(id=did, known=dev is not None, online=bool(dev and dev.online),
              state=STATE_NAME[dev.dev_state] if dev else "offline", last_rx_s=_age(dev),
-             mode="AUTO" if run else "MANUAL", run=run, params=aos_params(dev))
+             mode="AUTO" if run else "MANUAL", run=run, params=aos_params(dev),
+             hmap=hmaprun.view(did))
     if dev and dev.status:
         st = dev.status
         d["status"] = dict(flags=st["flags"], err=st["err"], rssi=st["rssi"], uptime=st["uptime"],
@@ -273,6 +275,12 @@ async def aos_current(did: int, sec: int = Query(120, ge=5, le=600),
                 state=live.aos_cur_view(did))
 
 
+@app.get("/api/aos/{did}/hmap-current", tags=["2. 장비 상세"])
+async def aos_hmap_current(did: int, sec: int = Query(600, ge=5, le=780), _p: Principal = Depends(READ)):
+    """자동 측정 중 전류 — heatmap 한 장을 1점 100 ms 로 펼친 것 (메모리).  단위 V"""
+    return dict(id=did, unit="V", dt=live.HMAP_DT, points=live.hmap_series(did, sec))
+
+
 @app.get("/api/gfc/{did}/telemetry", tags=["2. 장비 상세"])
 async def gfc_telemetry(did: int, sec: int = Query(600, ge=10, le=86400), _p: Principal = Depends(READ)):
     """GFC 농도(volt1, V) 추이.  10분 이내는 메모리, 그 이상은 DB(tele_gfc)"""
@@ -303,6 +311,43 @@ async def set_aos_params(did: int, body: AosParams, p: Principal = Depends(CONTR
     """HV·Frq·Duty·CV·LF On/Off·LF_Frq·LF_Volt — 지정한 항목만 전송 (일괄 적용 = 전부 지정)"""
     _chk_id(did)
     return control.aos_set_params(did, body.model_dump(exclude_none=True), p.actor, p.owner_id)
+
+
+@app.get("/api/aos/{did}/hmap", tags=["2-B. 측정 run"])
+async def aos_hmap_status(did: int, _p: Principal = Depends(READ)):
+    """장비(STM32) heatmap 측정 상태를 지금 물어본다 (0x58 → 0x57)"""
+    st = await hmaprun.query(did)
+    return dict(status=st, view=hmaprun.view(did))
+
+
+@app.post("/api/aos/{did}/hmap/abort", tags=["2-B. 측정 run"])
+async def aos_hmap_abort(did: int, _p: Principal = Depends(CONTROL)):
+    """장비에 남아 있는 측정(일시정지 포함)을 중단 — run 과 무관하게"""
+    await hmaprun.ctrl(did, "abort", force=True)
+    return dict(ok=True)
+
+
+class BiasIn(BaseModel):
+    op: str = Field("pulse", pattern="^(pulse|on|off)$")
+
+
+@app.post("/api/aos/{did}/bias", tags=["2. 장비 상세 · 제어"])
+async def aos_bias(did: int, body: BiasIn | None = None, p: Principal = Depends(CONTROL)):
+    """Ion Detection Bias (2026-11-22).  pulse = HV 200 V → Bias 릴레이 3 s → 원래 HV (STM32 약 4~5 s)
+    측정 run · 장비 측정 · 캘리브레이션 중에는 거부"""
+    op = (body.op if body else "pulse")
+    dev = S.AOSES.get(did)
+    if dev is None or not dev.online:
+        raise ControlError("offline", f"AOS {did:02d} 오프라인")
+    if did in S.CAL_BLOCK:
+        raise ControlError("denied_cal", f"AOS {did:02d} 캘리브레이션 중 — Bias 불가")
+    if did in S.HMAP_BLOCK or store.active_run.get(did):
+        raise ControlError("denied_run", f"AOS {did:02d} 측정 중 — Bias 는 측정 엔진이 넣습니다")
+    control.acquire_web(S.DEV_AOS, did, p.owner_id, p.actor)
+    await hmaprun.io.ack(did, S.A_BIAS, bytes([{"off": 0, "on": 1, "pulse": 2}[op], 0, 0, 0]))
+    live.add_event("info", "bias", f"AOS {did:02d} · Ion Detection Bias {'시퀀스 (HV 200 V → 3 s)' if op == 'pulse' else op.upper()} "
+                                   f"— {p.actor}", S.DEV_AOS, did)
+    return dict(ok=True, op=op, seconds=5 if op == "pulse" else 0)
 
 
 @app.post("/api/aos/{did}/params/query", tags=["2. 장비 상세 · 제어"])
@@ -434,15 +479,38 @@ class RunStart(BaseModel):
 
 @app.post("/api/runs", tags=["2-B. 측정 run"])
 async def run_start(body: RunStart, p: Principal = Depends(CONTROL)):
-    """측정 run 시작 (DB 기록).  ⚠ 장치로 0x80 을 보내는 경로는 아직 없음 — 응답의 device_command 참고"""
+    """측정 run 시작 — DB 기록 + (Sample) 장비로 샘플 세트·시작 명령.  장비 시작이 실패하면 run 은 중단 처리"""
     r = await runs.start_run(body.device_id, body.kind, body.mode, target_gas=body.target_gas,
                              label=body.label, comment=body.comment, ambient=body.ambient,
                              air_ref_run_id=body.air_ref_run_id, concentration=body.concentration,
                              param_sets=[x.model_dump() for x in body.param_sets] if body.param_sets else None,
                              source="web", actor=p.actor)
+    if body.mode in hmaprun.ENABLED_MODES:
+        try:
+            await hmaprun.start(body.device_id, r)
+        except RunError as e:
+            await runs.abort_run(r["run_id"], p.actor, f"장비 시작 실패 — {e.msg}")
+            await refresh_cache()
+            raise RunError(f"장비 측정 시작 실패 — {e.msg} (run #{r['run_id']} 은 중단 처리)", e.http)
+        r = await runs.get_run(r["run_id"])
+        r["device_command"] = "started"
+    else:
+        r["device_command"] = "not_implemented"
     await refresh_cache()
-    r["device_command"] = "not_implemented"
     return r
+
+
+async def _dev_ctrl(run_id, action):
+    """run 에 연결된 장비 측정에 제어를 보낸다 (없으면 조용히)"""
+    r = await runs.get_run(run_id)
+    try:
+        return await hmaprun.ctrl(r["device_id"], action, run_id)
+    except RunError as e:
+        if action == "abort":                         # 종료·중단은 DB 쪽을 막지 않는다
+            live.add_event("error", "hmap_ctrl", f"AOS {r['device_id']:02d} · 장비에 중단 전달 실패 — {e.msg}",
+                           1, r["device_id"])
+            return False
+        raise RunError(f"장비에 {action} 전달 실패 — {e.msg}", e.http)
 
 
 class Reason(BaseModel):
@@ -451,6 +519,7 @@ class Reason(BaseModel):
 
 @app.post("/api/runs/{run_id}/pause", tags=["2-B. 측정 run"])
 async def run_pause(run_id: int, body: Reason | None = None, p: Principal = Depends(CONTROL)):
+    await _dev_ctrl(run_id, "pause")
     r = await runs.pause_run(run_id, p.actor, body.reason if body else None)
     await refresh_cache()
     return r
@@ -459,12 +528,14 @@ async def run_pause(run_id: int, body: Reason | None = None, p: Principal = Depe
 @app.post("/api/runs/{run_id}/resume", tags=["2-B. 측정 run"])
 async def run_resume(run_id: int, p: Principal = Depends(CONTROL)):
     r = await runs.resume_run(run_id, p.actor)
+    await _dev_ctrl(run_id, "resume")
     await refresh_cache()
     return r
 
 
 @app.post("/api/runs/{run_id}/finish", tags=["2-B. 측정 run"])
 async def run_finish(run_id: int, p: Principal = Depends(CONTROL)):
+    await _dev_ctrl(run_id, "abort")                 # 장비는 지금 1장까지 찍고 멈춘다
     r = await runs.finish_run(run_id, p.actor)
     await refresh_cache()
     return r
@@ -472,6 +543,7 @@ async def run_finish(run_id: int, p: Principal = Depends(CONTROL)):
 
 @app.post("/api/runs/{run_id}/abort", tags=["2-B. 측정 run"])
 async def run_abort(run_id: int, body: Reason | None = None, p: Principal = Depends(CONTROL)):
+    await _dev_ctrl(run_id, "abort")
     r = await runs.abort_run(run_id, p.actor, body.reason if body else None)
     await refresh_cache()
     return r
@@ -700,21 +772,41 @@ async def ws_live(ws: WebSocket):
 
 
 CLIENTS: dict[int, dict] = {}
+_HCUR_T = 0.0
+_ACUR_T = 0.0
 
 
 async def ws_broadcast():
     if not CLIENTS:
         return
+    # 2026-10-24: 100 ms 전류 — 마지막 tick 이후 들어온 점을 전부 배열로 보낸다 ([[t, V], …])
+    global _ACUR_T
     latest_aos = {}
+    ci = live.CH_INDEX.get(config.AOS_CURRENT_CH, 3)
     for did, r in live.aos_ring.items():
         if r:
-            x = r[-1]
-            ci = live.CH_INDEX.get(config.AOS_CURRENT_CH, 3)
-            latest_aos[did] = [round(x[0], 3), round(live.adc_to_v(x[ci]), 5)]
-    latest_gfc = {did: live.gfc_series(did, 2)[-1] for did, r in live.gfc_ring.items() if r}
+            pts = [[round(x[0], 3), round(live.adc_to_v(x[ci]), 5)] for x in r if x[0] > _ACUR_T]
+            if pts:
+                latest_aos[did] = pts
+    _ACUR_T = time.time()
+    # 2026-10-17: GFC 가 2 초 넘게 조용하면 gfc_series(…, 2) 가 빈 리스트 → [-1] IndexError 로
+    #   background_loop 전체가 매초 죽어 웹 tick 이 끊겼다 (장비 상세가 전부 '—'). 빈 경우는 뺀다.
+    latest_gfc = {}
+    for did, r in live.gfc_ring.items():
+        if not r:
+            continue
+        ser = live.gfc_series(did, 2)
+        if ser:
+            latest_gfc[did] = ser[-1]
+    global _HCUR_T
+    now = time.time()
+    hcur = {did: pts for did in live.hmap_ring if (pts := live.hmap_new(did, _HCUR_T))}
+    _HCUR_T = now
     for cid, cl in list(CLIENTS.items()):
         p = cl["principal"]
         msg = dict(type="tick", overview=overview_snapshot(p.owner_id), aos=latest_aos, gfc=latest_gfc)
+        if hcur:
+            msg["hcur"] = hcur                   # 새 heatmap 이 들어온 장비만 — 1점 100 ms 로 펼친 전류
         if cl["detail"]:
             try:
                 msg["detail"] = pair_view(int(cl["detail"]), p.owner_id)

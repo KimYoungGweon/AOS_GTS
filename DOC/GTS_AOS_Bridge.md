@@ -20,7 +20,13 @@
                                                                                 └────────┘
 ```
 
-**하드웨어는 GFC 와 동일하다** — LED GPIO32(RED)/GPIO33(GREEN), UART2 GPIO17/16.
+~~**하드웨어는 GFC 와 동일하다** — LED GPIO32(RED)/GPIO33(GREEN), UART2 GPIO17/16.~~
+
+> **2026-10-17 변경 ★** 대상은 Main Controller 보드 **AOS Control_V_2_0_0A** 에 **내장된 ESP-WROOM-32** 다
+> (FTLAB 회로자산 id 8816). UART2 GPIO17/16 ↔ STM32 **USART1** PA10/PA9, 38400. ESP32 쪽 LED 는 없고
+> (`AOS_LED_ENABLE 0`) 서버 연결 상태는 `0x92` 로 STM32 에 보내 보드 GREEN(PB8) 이 점멸한다.
+> UART0 는 5핀 헤더 "9"(RX0·TX0·EN·IO0·GND) 로만 나오므로 플래시·`id_util` 은 USB-TTL 어댑터를 쓴다.
+> STM32 F/W 도 PC 프로토콜을 USART2→USART1 로 옮겼다. 자세한 것은 `DOC/AOS_ESP32_Bridge.md`.
 다른 것은 UART 속도와 SIZE 필드 폭뿐이다.
 
 | | GFC (`gts_gfc_udp`) | AOS (`gts_aos_bridge`) |
@@ -30,7 +36,7 @@
 | UART Baud | 115200 | **38400** |
 | UART SIZE 필드 | 1 byte | **2 byte** (Is_2Byte=true) |
 | UART 체크섬 | `255 - Σ` | 동일 (`~Σ & 0xFF`) |
-| LED 핀 / 패턴 | GPIO32/33 | 동일 |
+| LED 핀 / 패턴 | GPIO32/33 | **없음** (V2 내장, `AOS_LED_ENABLE 0`) — 0x92 로 STM32 GREEN 점멸 |
 
 UDP 프레임 자체(STX/DTYPE/DID/CMD/SEQ/SIZE/DATA/CRC16)는 GFC 와 **완전히 같다.**
 서버가 같은 파서를 쓴다.
@@ -147,6 +153,7 @@ offset 17/23/27 의 float 은 4 byte 경계가 아니다. 포인터 캐스팅 �
 | `main/aos_proto.[ch]` | UDP 프레임 조립·해석 (GFC 와 동일 규격, 순수 함수) |
 | `main/aos_uart.[ch]` | STM32 UART2 게이트웨이 (38400, SIZE 2 byte) |
 | `main/aos_ctrl.[ch]` | 파라미터 섀도 + 합치기 + 주기 조회 + LED |
+| `main/aos_cal.[ch]` | 캘리브레이션 0x46~0x4B (2026-09-27, 8장) |
 | `main/gts_aos_bridge.c` | Wi-Fi, 소켓, 명령 디스패치, 주기 상향 |
 
 `sdkconfig` 는 `gts_gfc_udp` 것을 복사했다 (같은 ESP32 모듈). 새로 만들려면
@@ -370,3 +377,45 @@ STM32 UART 프레임(2 byte SIZE 체크섬, `0x2A`/`0x52` 오프셋, `0x02` 응�
   수신 태스크(우선순위 6)가 CPU 를 독점해 LED·UDP 태스크가 굶음. → 0x03 은 hex 로그에서 제외,
   값은 1초 health 로그(`cur#N adc=a/b/c/d`)로 확인. STM32 는 0x04 설정을 전원이 꺼질 때까지 기억하므로
   옛 펌웨어로 되돌릴 때는 STM32 전원도 껐다 켤 것
+
+
+## 8. 캘리브레이션 명령 0x46~0x4B (2026-09-27, fw 0.2.0)
+
+웹 자동 캘리브레이션(`DOC/GTS_CAL_API.md`)용. 브리지는 **테이블을 해석하지 않는다** —
+F/W DAC/ADC 계산은 서버 `gts/caltable.py` 가 float32 로 재현한다. 브리지는 형식 검사, STM32 가 응답하지 않는
+`0xA0` 의 ACK 대행, `0xA1` 응답과 HV_Vs 평균을 서버 seq 에 맞춰 올리는 일만 한다.
+
+| UDP | 방향 | payload | 브리지 동작 | 응답 |
+|---|---|---|---|---|
+| `0x46 CAL_MODE` | S→A | u8 on, pad[3] | 플래그. 60 s 동안 CAL 명령 없으면 자동 OFF | ACK |
+| `0x47 CAL_WRITE` | S→A | STM32 `0xA0` payload 그대로 (u8 type, u8 no, no×6) | type ≤ 5, 2 ≤ no ≤ `AOS_CAL_NO_MAX`, len = 2+6·no 검사 → UART `0xA0` | ACK (OK / RANGE / BAD_SIZE / UART_FAIL) |
+| `0x48 CAL_QUERY` | S→A | u8 type, pad[3] | UART `0xA1 type` → 응답 대기 1 s | `0x49` (seq 에코), 시간 초과 시 무응답 |
+| `0x49 CAL_TABLE` | A→S | STM32 `0xA1` 응답 그대로 | | |
+| `0x4A CAL_SENSE_Q` | S→A | u16 window_ms, u16 rsv | 0x03 의 HV_Vs(offset 9) 를 window(20~2000 ms) 동안 누적 | `0x4B` (seq 에코) |
+| `0x4B CAL_SENSE` | A→S | f32 avg, min, max; u16 n, rsv; u32 age_ms (20 B) | n=0 → HV_Vs 없음(자동 상태 꺼짐 또는 측정 중) | |
+
+- **`AOS_CAL_NO_MAX 101`** — STM32 F/W 2026-09-27 (CAL_NO 101, 0xA0 검사) 기준. 옛 STM32 F/W 는 CAL_NO 40 이고 검사가 없으므로, **실제 한도는 서버 `.env` `GTS_CAL_NO_MAX`** 로 건다 (STM32 를 새로 올린 뒤에만 101)
+  STM32 를 `CAL_NO 101` 로 고친 뒤 `aos_config.h` 와 서버 `.env` `GTS_CAL_NO_MAX` 를 **같이** 101 로 올릴 것
+- 프레임 최대 1024 B (`AOS_MAX_FRAME`, `AOS_UART_DATA_MAX`) — 101 점 테이블 = 608 B
+- 스택: udp 6144→8192, uart_rx 4096→6144, ctrl 4096→6144 (1 KB 버퍼)
+- recv 타임아웃 100→20 ms (`aos_cal_tick` 주기)
+- HV_Vs 는 STM32 자동 상태(0x03, 대기 중 25 ms 마다)에서만 온다 → `AOS_AUTO_STATUS 1` 필수
+- 0xA1 응답은 busy_count 에서 제외 (측정 중 판정에 영향 없음)
+
+### 확인 순서
+1. 빌드·플래시 → 부팅 로그 HELLO fw `0.2.0`
+2. 웹 캘리브레이션 1단계 "사전 점검" → 브리지 응답(0x4A) · 테이블 백업(0x48) 통과
+3. 로그 `AOS-CAL: CAL_TABLE type=4 no=..` / `CAL_WRITE type=.. no=..`
+
+## 2026-10-24 추가 — 0x5C CUR_BATCH (100 ms 전류 묶음)
+
+STM32 `0x05 CMD_CUR_BATCH` (`u8 n, u8 period_ms, u32 tick, n×u16`, 1 초 주기) 를 받으면 서버로 `0x5C AOS_CMD_CUR_BATCH` 를 바로 올린다.
+
+| off | type | field |
+|---|---|---|
+| 0 | u32 | ts — 브리지 uptime ms |
+| 4 | u16 | n (≤ 20, 보통 10) |
+| 6 | u16 | period_ms (100) |
+| 8 | u16×20 | cur — MCP3202 raw, 오래된 것 → 최신 (n 이후는 0) |
+
+ACK 불필요(서버는 ACK 를 보내지만 재전송 없음). heatmap 측정 중(`aos_hmap_active`)에는 보내지 않는다. STATUS(0x45) 의 `air_p/gas_p` 는 묶음의 마지막 점으로 갱신된다.

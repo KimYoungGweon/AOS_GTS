@@ -61,8 +61,13 @@ ERR_NO_CURRENT = 1 << 13       # 2026-09-23: STM32 가 3초 넘게 전류(0x03)�
 aos_cur: dict[int, dict] = {}
 
 
+FLAG_HMAP_RUN = 1 << 4          # 2026-09-27: 브리지가 heatmap 측정 중 — 1초 전류 대신 heatmap 으로
+
+
 def _cur_reason(st):
     err = st.get("err") or 0
+    if (st.get("flags") or 0) & FLAG_HMAP_RUN:
+        return "hmap", "자동 측정 중 — 전류는 heatmap 한 장마다 (1점 = 100 ms) 표시"
     if err & ERR_UART_LOST:
         return "uart_lost", "브리지 ↔ STM32 UART 끊김 — 전류값 없음"
     if err & ERR_NO_CURRENT:
@@ -81,7 +86,9 @@ def push_aos(did, st):
     valid = code is None
     if c["valid"] is not None and (valid != c["valid"] or code != c["code"]):
         c["since"] = now
-        if valid:
+        if "hmap" in (code, c["code"]):
+            pass                                    # 자동 측정 시작·끝은 경고가 아니다
+        elif valid:
             add_event("ok", "current_ok", f"AOS {did:02d} · 전류값 수신 재개", 1, did)
         elif c["valid"]:
             add_event("warn", "current_lost", f"AOS {did:02d} · {text}", 1, did)
@@ -92,10 +99,37 @@ def push_aos(did, st):
     if not valid:
         return
     c["last_valid"] = now
+    # 2026-10-24: 100 ms 묶음(push_aos_batch)이 최근 3초 안에 왔으면 STATUS 의 1초 1점은 넣지 않는다 (중복 방지)
+    if now - _batch_last.get(did, 0.0) < 3.0:
+        return
     r = aos_ring.get(did)
     if r is None:
         r = aos_ring[did] = deque(maxlen=config.AOS_RING)
     r.append((now, st["air_p"], st["air_n"], st["gas_p"], st["gas_n"]))
+
+
+_batch_last: dict[int, float] = {}
+
+
+def push_aos_batch(did, period_ms, samples):
+    """0x5C CUR_BATCH — 100 ms 간격 n 점 (오래된 것 → 최신). 마지막 점 = 지금 시각으로 맞춘다.
+    V2 보드는 전류 1채널이라 air_p · gas_p 에 같은 값을 넣는다 (표시 채널 설정과 무관하게 보이도록)."""
+    if not samples:
+        return
+    now = time.time()
+    _batch_last[did] = now
+    dt = max(period_ms, 1) / 1000.0
+    r = aos_ring.get(did)
+    if r is None:
+        r = aos_ring[did] = deque(maxlen=config.AOS_RING)
+    t0 = now - (len(samples) - 1) * dt
+    while r and r[-1][0] >= t0:              # 앞 묶음과 겹치면 뒤를 새 묶음으로
+        r.pop()
+    for i, v in enumerate(samples):
+        r.append((round(t0 + i * dt, 3), v, 0, v, 0))
+    c = aos_cur.get(did)
+    if c is not None:
+        c["last_valid"] = now
 
 
 def aos_cur_view(did):
@@ -108,6 +142,42 @@ def aos_cur_view(did):
                 since_s=round(now - c["since"], 1),
                 last_valid_s=round(now - c["last_valid"], 1) if c["last_valid"] else None,
                 adc=c["adc"], channel=config.AOS_CURRENT_CH)
+
+
+# ── heatmap 한 장 → 전류 그래프 (2026-09-27) ────────────────────────────
+#   자동 측정 중에는 1초 전류가 오지 않는다. heatmap(CV×LFV row-major) 을 측정 순서 그대로
+#   1점 = HMAP_DT 초로 펼쳐, 받은 시각에 끝나도록 붙인다.   (t, V, 넣은 시각)
+HMAP_DT = 0.1
+hmap_ring: dict[int, deque] = {}
+
+
+def push_hmap_curve(did, raws, dt=HMAP_DT):
+    now = time.time()
+    r = hmap_ring.get(did)
+    if r is None:
+        r = hmap_ring[did] = deque(maxlen=8000)       # 13분 분량
+    t0 = round(now - (len(raws) - 1) * dt, 3)
+    while r and r[-1][0] >= t0:                        # 앞 장과 겹치면 (장당 17.6 s 보다 빨리 옴) 뒤를 새 장으로
+        r.pop()
+    for i, x in enumerate(raws):
+        r.append((round(t0 + i * dt, 3), round(adc_to_v(x), 5), now))
+
+
+def hmap_series(did, sec=600):
+    r = hmap_ring.get(did) or ()
+    tmin = time.time() - sec
+    return [(x[0], x[1]) for x in r if x[0] >= tmin]
+
+
+def hmap_new(did, since):
+    """since(넣은 시각) 이후에 들어온 점 — WebSocket tick 용"""
+    r = hmap_ring.get(did) or ()
+    out = []
+    for x in reversed(r):
+        if x[2] <= since:
+            break
+        out.append((x[0], x[1]))
+    return out[::-1]
 
 
 def push_gfc(did, s):

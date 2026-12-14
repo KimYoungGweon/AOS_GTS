@@ -38,6 +38,8 @@ async def main():
 
     wire.install()
     await store.start()
+    from gts import calrepo
+    calrepo.close_stale()                 # 재시작 전에 열려 있던 캘리브레이션 세션 정리
 
     loop = asyncio.get_running_loop()
     holder = {}

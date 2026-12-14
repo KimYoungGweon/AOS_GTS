@@ -1,0 +1,24 @@
+2026-10-19 04:27:15,018 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] Exception in thread "GPU Thread: e8ad0a59-0f87-4dda-bcde-a5b3d7e99269" java.lang.OutOfMemoryError: Java heap space
+2026-10-19 04:27:15,035 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.StreamData.toBuilder(StreamData.java:417)
+2026-10-19 04:27:15,035 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.StreamData.newBuilder(StreamData.java:409)
+2026-10-19 04:27:15,036 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.CallbackStream.error(CallbackStream.java:115)
+2026-10-19 04:27:15,036 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.CallbackStream.process(CallbackStream.java:193)
+2026-10-19 04:27:15,037 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.Stream$StreamObserver.lambda$onNext$0(Stream.java:167)
+2026-10-19 04:27:15,037 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.Stream$StreamObserver$$Lambda/0x00000001010c17f8.run(Unknown Source)
+2026-10-19 04:27:15,038 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.RpcThreadImpl$TaskRunner.processTasks(RpcThreadImpl.java:172)
+2026-10-19 04:27:15,038 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.RpcThreadImpl$$Lambda/0x0000000100ff56d8.run(Unknown Source)
+2026-10-19 04:27:15,038 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at java.base/java.lang.Thread.runWith(Thread.java:1596)
+2026-10-19 04:27:15,039 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at java.base/java.lang.Thread.run(Thread.java:1583)
+2026-10-19 04:27:15,043 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 4:27:15.040 ERROR Failed to process task.
+2026-10-19 04:27:15,043 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] java.lang.OutOfMemoryError: Java heap space
+2026-10-19 04:27:15,044 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.StreamData.toBuilder(StreamData.java:417)
+2026-10-19 04:27:15,044 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.StreamData.newBuilder(StreamData.java:409)
+2026-10-19 04:27:15,044 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.CallbackStream.error(CallbackStream.java:115)
+2026-10-19 04:27:15,044 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.CallbackStream.process(CallbackStream.java:193)
+2026-10-19 04:27:15,045 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.Stream$StreamObserver.lambda$onNext$0(Stream.java:167)
+2026-10-19 04:27:15,045 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.rpc.stream.Stream$StreamObserver$$Lambda/0x00000001010c17f8.run(Unknown Source)
+2026-10-19 04:27:15,045 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.RpcThreadImpl$TaskRunner.processTasks(RpcThreadImpl.java:172)
+2026-10-19 04:27:15,046 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at com.teamdev.jxbrowser.internal.RpcThreadImpl$$Lambda/0x0000000100ff56d8.run(Unknown Source)
+2026-10-19 04:27:15,046 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at java.base/java.lang.Thread.runWith(Thread.java:1596)
+2026-10-19 04:27:15,047 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 	at java.base/java.lang.Thread.run(Thread.java:1583)
+2026-10-19 04:27:15,047 [ERROR] LogOutputStream:75 - [STDERR_REDIRECT] 

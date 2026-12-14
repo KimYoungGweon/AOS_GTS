@@ -110,9 +110,10 @@ u8 Hmap_Run_Start(u8 mode)
     r->pause_req  = 0;
     r->t_start    = HAL_GetTick();
 
-    // 시작 시 1회 — 이후 1시간 주기
-    Hmap_Bias_Reset();
-    r->t_bias = HAL_GetTick();
+    // 시작 시 1회 — 이후 1시간 주기.
+    // 2026-09-27: 여기서 Bias_Reset(3초)을 하면 0x8E 회신이 3초 늦어진다 (서버는 시작 확인을 기다림).
+    //   타이머를 이미 만료된 것으로 두어 첫 Hmap_Run_Step() 에서 하게 한다.
+    r->t_bias = HAL_GetTick() - HMAP_BIAS_PERIOD_MS;
 
     r->state = HMAP_RUN_RUNNING;
     return 1;
@@ -238,7 +239,7 @@ void Hmap_Run_Step(void)
         r->abort_req = 0;
         r->state = HMAP_RUN_ABORTED;
         MData.HMAP.done_status = 1;
-        TxMessage_CTL_PC(CMD_HMAP_DONE);
+        Hmap_CMD_Send_CTL(CMD_HMAP_DONE, 2000);   // 2026-09-27: 0x86 처럼 수신 확인까지 최대 3회
         return;
     }
 
@@ -251,7 +252,7 @@ void Hmap_Run_Step(void)
     if (r->index >= r->total) {
         r->state = HMAP_RUN_DONE;
         MData.HMAP.done_status = 0;
-        TxMessage_CTL_PC(CMD_HMAP_DONE);
+        Hmap_CMD_Send_CTL(CMD_HMAP_DONE, 2000);   // 2026-09-27: 0x86 처럼 수신 확인까지 최대 3회
         return;
     }
 
@@ -269,7 +270,7 @@ void Hmap_Run_Step(void)
     if (MData.HMAP.done_status == 1) {
         // 측정 도중 ABORT 가 걸렸다
         r->state = HMAP_RUN_ABORTED;
-        TxMessage_CTL_PC(CMD_HMAP_DONE);
+        Hmap_CMD_Send_CTL(CMD_HMAP_DONE, 2000);   // 2026-09-27: 0x86 처럼 수신 확인까지 최대 3회
         return;
     }
 

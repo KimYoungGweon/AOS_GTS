@@ -5,10 +5,11 @@ import * as overview from './pages/overview.js';
 import * as detail from './pages/detail.js';
 import * as viewer from './pages/viewer.js';
 import * as datalist from './pages/datalist.js';
+import * as calibration from './pages/calibration.js';
 
 import { session } from './state.js';
 
-const ROUTES = { overview, detail, viewer, data: datalist };
+const ROUTES = { overview, detail, viewer, data: datalist, cal: calibration };
 let current = null;          // { name, cleanup }
 
 export function go(hash) { if (location.hash !== hash) location.hash = hash; else route(); }

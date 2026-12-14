@@ -41,6 +41,10 @@ def on_aos_status(dev):
     live.push_aos(dev.did, dev.status)
 
 
+def on_aos_cur_batch(dev, period_ms, samples):
+    live.push_aos_batch(dev.did, period_ms, samples)
+
+
 def on_aos_params(dev):
     pass        # 최신값은 dev.params 에 있다. API 가 직접 읽는다
 
@@ -76,10 +80,13 @@ def install():
     hooks.register("gfc_sensor", on_gfc_sensor)
     hooks.register("aos_status", on_aos_status)
     hooks.register("aos_params", on_aos_params)
+    hooks.register("aos_cur_batch", on_aos_cur_batch)
     hooks.register("console_rx", on_console_rx)
     hooks.register("console_control", control.on_console_control)
     hooks.register("tx_fail", on_tx_fail)
     hooks.register("dev_event", on_dev_event)
     from . import cal
     cal.install_hooks()
+    from . import hmaprun
+    hmaprun.install_hooks()
     live.on_event = store.event

@@ -47,7 +47,7 @@ WEB_DIR = os.environ.get("GTS_WEB_DIR",
                          str(Path(__file__).resolve().parent.parent / "web"))
 
 # ── 실시간 버퍼 (계층 C) ─────────────────────────────────────────────
-AOS_RING = _i("GTS_AOS_RING", 600)      # AOS Current 1초 × 600 = 10분 (D11)
+AOS_RING = _i("GTS_AOS_RING", 6000)     # AOS Current 100 ms × 6000 = 10분 (2026-10-24: 1초 → 100 ms 묶음)
 GFC_RING = _i("GTS_GFC_RING", 600)      # GFC 농도 그래프 "최근 10분"
 EVENT_RING = _i("GTS_EVENT_RING", 200)
 
@@ -75,20 +75,29 @@ HOUSEKEEP_SEC = _f("GTS_HOUSEKEEP_SEC", 600.0)
 LOCK_LEASE_SEC = _f("GTS_LOCK_LEASE_SEC", 30.0)
 
 # ── 캘리브레이션 (DOC/GTS_HV캘리브레이션_계획.md) ─────────────────────
-DMM_HOST = os.environ.get("GTS_DMM_HOST", "192.168.0.7")      # Keysight 34461A
+DMM_HOST = os.environ.get("GTS_DMM_HOST", "192.168.0.12")      # Keysight 34461A
 DMM_PORT = _i("GTS_DMM_PORT", 5025)                             # SCPI raw socket
 DMM_TIMEOUT = _f("GTS_DMM_TIMEOUT", 5.0)
 DMM_RANGE_HV = _f("GTS_DMM_RANGE_HV", 1000.0)   # HV 측정 레인지 고정 1000 V (2026-09-27 결정)
 DMM_RANGE_CV = _f("GTS_DMM_RANGE_CV", 10.0)     # CV 측정 레인지 고정 10 V
 DMM_NPLC = _f("GTS_DMM_NPLC", 10.0)
+# 2026-11-14: 현재 값 읽기 — 평균 측정 전에 빠른 1회 측정을 반복해 연속 두 값이 이 차이 안에
+#   들어오면(출력·DMM 이 따라왔으면) 그때 평균 측정. 앞선 응답 찌꺼기도 비우고 읽는다.
+DMM_STABLE = os.environ.get("GTS_DMM_STABLE", "1") != "0"
+DMM_STABLE_TOL_HV = _f("GTS_DMM_STABLE_TOL_HV", 0.05)   # V — GAP 간격 두 값의 차
+DMM_STABLE_TOL_CV = _f("GTS_DMM_STABLE_TOL_CV", 0.0005)  # V
+DMM_STABLE_GAP_S = _f("GTS_DMM_STABLE_GAP_S", 0.3)       # 빠른 측정 간격
+DMM_STABLE_MAX_S = _f("GTS_DMM_STABLE_MAX_S", 8.0)       # 이 안에 자리 못 잡으면 그대로 평균 (settled=False)
+DMM_STABLE_NPLC = _f("GTS_DMM_STABLE_NPLC", 1.0)
 CAL_HV_MAX = 200.0
 CAL_CV_MIN, CAL_CV_MAX = -5.0, 5.0
 CAL_NO_MAX = _i("GTS_CAL_NO_MAX", 101)          # F/W CAL_NO (현재 40 → 101 로 수정 예정)
 CAL_RAMP_STEP_V = _f("GTS_CAL_RAMP_STEP_V", 10.0)   # HV 를 한 번에 바꿀 수 있는 최대 폭
 CAL_RAMP_DELAY = _f("GTS_CAL_RAMP_DELAY", 0.3)      # 램프 한 칸마다 대기 [s]
 CAL_BRIDGE_TIMEOUT = _f("GTS_CAL_BRIDGE_TIMEOUT", 1.5)
-CAL_DEV_LIMIT_HV = _f("GTS_CAL_DEV_LIMIT_HV", 5.0)  # |실측 − 설정| 이 넘으면 자동 중단
+CAL_DEV_LIMIT_HV = _f("GTS_CAL_DEV_LIMIT_HV", 20.0)  # |실측 − 설정| 이 넘으면 자동 중단 (2026-11-12: 5 → 20 V)
 CAL_DEV_LIMIT_CV = _f("GTS_CAL_DEV_LIMIT_CV", 0.5)
 CAL_DISCHARGE_V = _f("GTS_CAL_DISCHARGE_V", 1.0)    # 0 V 복귀 후 HV_Vs 가 이 아래면 방전 완료
 CAL_DISCHARGE_TIMEOUT = _f("GTS_CAL_DISCHARGE_TIMEOUT", 20.0)
+CAL_DISCHARGE_WAIT = _f("GTS_CAL_DISCHARGE_WAIT", 5.0)      # HV 를 잴 수단이 없을 때 고정 대기 [s]
 CAL_DIR = os.environ.get("GTS_CAL_DIR", str(Path(__file__).resolve().parent.parent / "data" / "cal"))

@@ -30,7 +30,7 @@ extern "C" {
 #define AOS_STX                 0x02
 #define AOS_HDR_LEN             8
 #define AOS_FRAME_OVERHEAD      10
-#define AOS_MAX_FRAME           512
+#define AOS_MAX_FRAME           1024    /* 2026-09-27 512→1024: 보정 테이블 101 point = 608 B */
 #define AOS_MAX_PAYLOAD         (AOS_MAX_FRAME - AOS_FRAME_OVERHEAD)
 
 /* ── Device type (GFC 와 공용) ───────────────────────────────────── */
@@ -58,7 +58,39 @@ enum {
     AOS_CMD_PARAMS_QUERY= 0x43,     /* S→A  0                    */
     AOS_CMD_PARAMS      = 0x44,     /* A→S 26  aos_params_t      */
     AOS_CMD_STATUS      = 0x45,     /* A→S 24  aos_status_t      */
+
+    /* 캘리브레이션 0x46~0x4B (2026-09-27, DOC/GTS_CAL_API.md 3장)
+     * 응답(0x49 · 0x4B)은 요청의 seq 를 그대로 반사한다.               */
+    AOS_CMD_CAL_MODE    = 0x46,     /* S→A  4  u8 on, pad[3]              → ACK   */
+    AOS_CMD_CAL_WRITE   = 0x47,     /* S→A  N  STM32 0xA0 payload 그대로   → ACK   */
+    AOS_CMD_CAL_QUERY   = 0x48,     /* S→A  4  u8 type, pad[3]            → 0x49  */
+    AOS_CMD_CAL_TABLE   = 0x49,     /* A→S  N  STM32 0xA1 응답 payload 그대로      */
+    AOS_CMD_CAL_SENSE_Q = 0x4A,     /* S→A  4  u16 window_ms, u16 rsv     → 0x4B  */
+    AOS_CMD_CAL_SENSE   = 0x4B,     /* A→S 20  aos_cal_sense_t                    */
+    /* 0x4C CAL_DAC_RAW · 0x4D CAL_ADC_RAW_Q · 0x4E CAL_ADC_RAW 는 예약 (STM32 명령 없음) */
     AOS_CMD_SYS         = 0x4F,     /* S→A  4  (1 = reboot)      */
+
+    /* heatmap 측정 0x50~0x5B (2026-09-27, STM32 0x85~0x8F 중계 — aos_hmap.c)
+     * S→A 명령은 UART 로 넘긴 뒤 ACK. STM32 의 실제 응답은 0x51 / 0x57 로 올라온다.
+     * 0x59 · 0x5B 는 서버 0x5A ACK 를 받을 때까지 브리지가 재전송한다.           */
+    AOS_CMD_HMAP_CFG_Q      = 0x50, /* S→A  0              → STM32 0x87 → 0x51   */
+    AOS_CMD_HMAP_CFG        = 0x51, /* A→S 240  __hmap_cfg 그대로                 */
+    AOS_CMD_HMAP_CFG_SET    = 0x52, /* S→A 240             → 0x89 → 0x51         */
+    AOS_CMD_HMAP_CFG_SAVE   = 0x53, /* S→A  0              → 0x8A → 0x51         */
+    AOS_CMD_HMAP_SAMPLE     = 0x54, /* S→A  N  u8 n, u8 rsv, n×{hv,frq,duty,lff} f32 → 0x8F → 0x57 */
+    AOS_CMD_HMAP_START      = 0x55, /* S→A  4  u8 mode(0 full,1 hour1,2 sample), pad[3] → 0x8B → 0x57 */
+    AOS_CMD_HMAP_CTRL       = 0x56, /* S→A  4  u8 action(0 abort,1 pause,2 resume), pad[3] → 0x8C → 0x57 */
+    AOS_CMD_HMAP_STATUS     = 0x57, /* A→S 20  STM32 0x8E 그대로                  */
+    AOS_CMD_HMAP_QUERY      = 0x58, /* S→A  0              → 0x8D → 0x57         */
+    AOS_CMD_HMAP_DATA       = 0x59, /* A→S  4+N  u16 hseq, u16 rsv, STM32 0x86 payload */
+    AOS_CMD_HMAP_ACK        = 0x5A, /* S→A  4  u16 hseq, u16 rsv                  */
+    AOS_CMD_HMAP_DONE       = 0x5B, /* A→S 12  u16 hseq, u16 rsv, STM32 0x85 8 byte */
+
+    /* Ion Detection Bias (2026-11-22) — STM32 0x91 CMD_BIAS_ONOFF 로 그대로
+     *   op 0 = 릴레이 Off, 1 = On, 2 = Bias 시퀀스 (HV 200 V → 릴레이 3 s → 원래 HV)  → ACK */
+    AOS_CMD_BIAS            = 0x5C, /* S→A  4  u8 op, pad[3] */
+    /* 2026-10-24: 100 ms 전류 10점 묶음 (STM32 0x05 CUR_BATCH 중계, 1초 주기, ACK 불필요) */
+    AOS_CMD_CUR_BATCH       = 0x5C, /* A→S 48  aos_cur_batch_t                     */
 };
 
 /* ── 결과 코드 ───────────────────────────────────────────────────── */
@@ -68,6 +100,7 @@ enum {
     AOS_RES_BAD_SIZE    = 2,
     AOS_RES_RANGE       = 3,
     AOS_RES_UART_FAIL   = 4,
+    AOS_RES_BUSY        = 5,
 };
 
 /* ── EVENT 코드 ──────────────────────────────────────────────────── */
@@ -83,6 +116,7 @@ enum {
 #define AOS_FLAG_LF_ON      (1u << 0)
 #define AOS_FLAG_APPLIED    (1u << 1)   /* 한 번이라도 0x82 를 보냈다 */
 #define AOS_FLAG_UART_OK    (1u << 3)
+#define AOS_FLAG_HMAP_RUN   (1u << 4)   /* STM32 가 heatmap 측정 중 (2026-09-27) */
 
 /* ── err 비트 ────────────────────────────────────────────────────── */
 #define AOS_ERR_UART_LOST   (1u << 11)
@@ -139,6 +173,25 @@ typedef struct {
     int8_t   rssi;                          /* 21                       */
     uint16_t err;                           /* 22                       */
 } aos_status_t;                             /* 24 byte */
+
+/* 0x5C CUR_BATCH — STM32 가 100 ms 마다 잰 Ion 전류(MCP3202 raw) n 점, 오래된 것 → 최신 (2026-10-24) */
+#define AOS_CUR_BATCH_MAX   20
+typedef struct {
+    uint32_t ts;                            /* 0  브리지 uptime ms (마지막 샘플 수신 시각) */
+    uint16_t n;                             /* 4  유효 점 수 (≤ 20)                      */
+    uint16_t period_ms;                     /* 6  샘플 간격 (100)                         */
+    uint16_t cur[AOS_CUR_BATCH_MAX];        /* 8  ADC raw                                 */
+} aos_cur_batch_t;                          /* 48 byte */
+
+/* 0x4B CAL_SENSE — window 동안 STM32 0x03 의 HV_Vs 를 모은 결과 */
+typedef struct {
+    float    avg;
+    float    min;
+    float    max;
+    uint16_t n;             /* 모은 0x03 수. 0 이면 자동 상태가 안 온다   */
+    uint16_t rsv;
+    uint32_t age_ms;        /* 마지막 0x03 이후 경과                       */
+} aos_cal_sense_t;                          /* 20 byte */
 
 typedef struct {
     uint8_t  ack_cmd;

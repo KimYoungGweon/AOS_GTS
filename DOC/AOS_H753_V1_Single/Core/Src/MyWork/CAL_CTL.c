@@ -5,15 +5,36 @@
 
 #include "EEPROM.h"
 
+/* ═════════════════════════════════════════════════════════════════════
+ * EEPROM 배치 (AT25256, 32 KB)                          2026-09-27 개정
+ *   0x0010            FRQ_CAL (4 B)
+ *   0x0200 ~ 0x0FFF   구 보정 테이블 (헤더 없음, 부팅마다 기본값으로 덮어쓰던 것) — 더 이상 쓰지 않음
+ *   0x1000            SHALLOW_2D (예약)
+ *   0x2000 + type×0x400   보정 테이블 v2  (type 0~5, 슬롯 1 KB)
+ *   0x4000            HMAP_CFG (hmap.h)
+ *
+ * 보정 테이블 v2 레코드
+ *   [0..3] magic 'CAL2'   [4] type   [5] No   [6..7] CRC16-MODBUS (type · No · data)
+ *   [8.. ] data = No × 6 B — UART 0xA0/0xA1 와 같은 배치
+ *            DAC 형(type 0, 4) : f32 X(V),  u16 Y(DAC)
+ *            ADC 형(1,2,3,5)   : u16 X(ADC), f32 Y(V)
+ *   CAL_NO 101 → 최대 8 + 606 = 614 B
+ *
+ * 부팅: 기본값(SN 별)을 먼저 채우고, EEPROM 레코드가 유효하면 그것으로 바꾼다.
+ *       (magic · type · 2 ≤ No ≤ CAL_NO · CRC · X 오름차순) — 하나라도 틀리면 기본값 유지.
+ * ══════════════════════════════════════════════════════════════════ */
 #define FRQ_CAL_ADDRESS 0x0010
-#define HV_DAC_ADDRESS 	0x0200
-#define HV_VS_ADDRESS 	0x0600
-#define HV_IS_ADDRESS 	0x0800
-#define CV_DAC_ADDRESS 	0x0A00
-#define FAN_VS_ADDRESS 	0x0C00
-#define BIAS_VS_ADDRESS 0x0D00
 
 #define SHALLOW_2D_ADDRESS 	0x1000
+
+#define CAL_EE_BASE		0x2000
+#define CAL_EE_SLOT		0x0400
+#define CAL_EE_MAGIC	0x324C4143UL	/* 'C','A','L','2' (little-endian) */
+#define CAL_EE_HDR		8
+#define CAL_DATA_MAX	(1 + 6 * CAL_NO)	/* No + No×6 */
+
+static u8 s_cal_src[CAL_TYPE_NUM];		/* 1 = EEPROM, 0 = 기본값 */
+static u8 s_cal_rec[CAL_EE_HDR + 6 * CAL_NO];
 
 
 void CAL_FRQ_Save(u32 frq){
@@ -37,172 +58,253 @@ u8 inB[4];
 	return ret;
 }
 
-void CAL_Data_Write(u8 type){
-u8 inB[4];
-u16 add;
-	switch(type)
-	{
-		case 0:
-			add =  HV_DAC_ADDRESS;
-			EEPROM_WRITE(add++, CSET.No); //DAC
-			for(u8 i=0;i<CSET.No;i++)
-			{
-				memcpy(&inB,&CSET.X[i],4);
-				for(u8 j=0;j<4;j++) EEPROM_WRITE(add++, inB[j]);
 
-				memcpy(&inB,&CSET.Y[i],2);
-				for(u8 j=0;j<2;j++) EEPROM_WRITE(add++, inB[j]);
-			}
-			break;
-		case 1:
-			add =  HV_VS_ADDRESS;
-			EEPROM_WRITE(add++, CSENSE_VS.No); //DAC
-			for(u8 i=0;i<CSENSE_VS.No;i++)
-			{
-				memcpy(&inB,&CSENSE_VS.X[i],2);
-				for(u8 j=0;j<2;j++) EEPROM_WRITE(add++, inB[j]);
+/* ── 테이블 ↔ type ─────────────────────────────────────────────── */
 
-				memcpy(&inB,&CSENSE_VS.Y[i],4);
-				for(u8 j=0;j<4;j++) EEPROM_WRITE(add++, inB[j]);
-			}
-			break;
-		case 2:
-			add =  HV_IS_ADDRESS;
-			EEPROM_WRITE(add++, CSENSE_IS.No); //DAC
-			for(u8 i=0;i<CSENSE_IS.No;i++)
-			{
-				memcpy(&inB,&CSENSE_IS.X[i],2);
-				for(u8 j=0;j<2;j++) EEPROM_WRITE(add++, inB[j]);
+static _CAL_FACT_SET *cal_set(u8 type)
+{
+	if (type == CAL_T_HV_DAC) return &CSET;
+	if (type == CAL_T_CV_DAC) return &CSET_CV;
+	return 0;
+}
 
-				memcpy(&inB,&CSENSE_IS.Y[i],4);
-				for(u8 j=0;j<4;j++) EEPROM_WRITE(add++, inB[j]);
-			}
-			break;
-		case 3:
-			add =  FAN_VS_ADDRESS;
-			EEPROM_WRITE(add++, CSENSE_FAN_VS.No); //DAC
-			for(u8 i=0;i<CSENSE_FAN_VS.No;i++)
-			{
-				memcpy(&inB,&CSENSE_FAN_VS.X[i],2);
-				for(u8 j=0;j<2;j++) EEPROM_WRITE(add++, inB[j]);
+static _CAL_FACT_VS *cal_vs(u8 type)
+{
+	switch (type) {
+	case CAL_T_HV_VS:	return &CSENSE_VS;
+	case CAL_T_HV_IS:	return &CSENSE_IS;
+	case CAL_T_FAN_VS:	return &CSENSE_FAN_VS;
+	case CAL_T_BIAS_VS:	return &CSENSE_ION_BIAS_VS;
+	}
+	return 0;
+}
 
-				memcpy(&inB,&CSENSE_FAN_VS.Y[i],4);
-				for(u8 j=0;j<4;j++) EEPROM_WRITE(add++, inB[j]);
-			}
-			break;
-		case 4:
-			add =  CV_DAC_ADDRESS;
-			EEPROM_WRITE(add++, CSET_CV.No); //DAC
-			for(u8 i=0;i<CSET_CV.No;i++)
-			{
-				memcpy(&inB,&CSET_CV.X[i],4);
-				for(u8 j=0;j<4;j++) EEPROM_WRITE(add++, inB[j]) ;
-
-				memcpy(&inB,&CSET_CV.Y[i],2);
-				for(u8 j=0;j<2;j++) EEPROM_WRITE(add++, inB[j]) ;
-			}
-		case 5:
-			add =  BIAS_VS_ADDRESS;
-			EEPROM_WRITE(add++,  CSENSE_ION_BIAS_VS.No);
-			for(u8 i=0;i<CSENSE_ION_BIAS_VS.No;i++)
-			{
-				memcpy(&inB,&CSENSE_ION_BIAS_VS.X[i],2);
-				for(u8 j=0;j<2;j++) EEPROM_WRITE(add++, inB[j]);
-
-				memcpy(&inB,&CSENSE_ION_BIAS_VS.Y[i],4);
-				for(u8 j=0;j<4;j++) EEPROM_WRITE(add++, inB[j]);
-			}
-			break;
+static void cal_default(u8 type)
+{
+	switch (type) {
+	case CAL_T_HV_DAC:	Set_Cal_Default_Factor_DAC_HV();		break;
+	case CAL_T_HV_VS:	Set_Cal_Default_Factor_ADC_VS_HV();		break;
+	case CAL_T_HV_IS:	Set_Cal_Default_Factor_ADC_IS_HV();		break;
+	case CAL_T_FAN_VS:	Set_Cal_Default_Factor_ADC_VS_FAN();	break;
+	case CAL_T_CV_DAC:	Set_Cal_Default_Factor_DAC_CV();		break;
+	case CAL_T_BIAS_VS:	Set_Cal_Default_Factor_ADC_ION_BIAS();	break;
 	}
 }
 
-void CAL_Data_Read(u8 type){
-u16 add;
-u8 inB[4];
+static u16 cal_crc16(u16 crc, const u8 *p, u16 n)
+{
+	while (n--) {
+		crc ^= *p++;
+		for (u8 k = 0; k < 8; k++)
+			crc = (crc & 1) ? (u16)((crc >> 1) ^ 0xA001) : (u16)(crc >> 1);
+	}
+	return crc;
+}
 
-	switch(type)
-	{
-		case 0:
-			add =  HV_DAC_ADDRESS;
-			CSET.No = EEPROM_READ(add++);
-			for(u8 i=0;i<CSET.No;i++)
-			{
-				for(u8 j=0;j<4;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSET.X[i], &inB, 4);
+static u8 f32_ok(float v)		/* NaN · Inf 거부 (isfinite 없이) */
+{
+	return (v == v) && (v < 3.0e38f) && (v > -3.0e38f);
+}
+
+/**
+ * data = [No][No × 6 B] 형식 검사.
+ * 2 ≤ No ≤ CAL_NO, 길이 일치, X 가 엄격한 오름차순 (같으면 보간식이 0 으로 나눈다), float 유한.
+ */
+static u8 cal_check(u8 type, const u8 *d, u16 len)
+{
+	u8 no;
+
+	if (type >= CAL_TYPE_NUM || len < 1) return 0;
+	no = d[0];
+	if (no < 2 || no > CAL_NO) return 0;
+	if (len != (u16)(1 + 6 * no)) return 0;
+
+	if (cal_set(type)) {
+		float x, px = 0;
+		for (u8 i = 0; i < no; i++) {
+			const u8 *q = &d[1 + 6 * i];
+			memcpy(&x, q, 4);
+			if (!f32_ok(x)) return 0;
+			if (i && !(x > px)) return 0;
+			px = x;
+		}
+	} else {
+		u16 x, px = 0;
+		float y;
+		for (u8 i = 0; i < no; i++) {
+			const u8 *q = &d[1 + 6 * i];
+			memcpy(&x, q, 2);
+			memcpy(&y, q + 2, 4);
+			if (!f32_ok(y)) return 0;
+			if (i && !(x > px)) return 0;
+			px = x;
+		}
+	}
+	return 1;
+}
+
+/** 검사를 통과한 data 를 RAM 테이블에 넣는다. */
+static void cal_apply(u8 type, const u8 *d)
+{
+	u8 no = d[0];
+	_CAL_FACT_SET *s = cal_set(type);
+	_CAL_FACT_VS  *v = cal_vs(type);
+
+	for (u8 i = 0; i < no; i++) {
+		const u8 *q = &d[1 + 6 * i];
+		if (s) { memcpy(&s->X[i], q, 4); memcpy(&s->Y[i], q + 4, 2); }
+		else   { memcpy(&v->X[i], q, 2); memcpy(&v->Y[i], q + 2, 4); }
+	}
+	if (s) s->No = no; else v->No = no;
+}
+
+/**
+ * RAM 테이블 → [No][No × 6 B]. UART 0xA1 응답과 EEPROM 레코드가 같이 쓴다.
+ * @return 바이트 수 (type 이 틀리면 0)
+ */
+u16 CAL_Pack(u8 type, u8 *out)
+{
+	_CAL_FACT_SET *s = cal_set(type);
+	_CAL_FACT_VS  *v = cal_vs(type);
+	u8 no;
+	u16 n = 0;
+
+	if (!s && !v) return 0;
+	no = s ? s->No : v->No;
+	if (no > CAL_NO) no = CAL_NO;
+	out[n++] = no;
+	for (u8 i = 0; i < no; i++) {
+		if (s) { memcpy(&out[n], &s->X[i], 4); memcpy(&out[n + 4], &s->Y[i], 2); }
+		else   { memcpy(&out[n], &v->X[i], 2); memcpy(&out[n + 2], &v->Y[i], 4); }
+		n += 6;
+	}
+	return n;
+}
 
 
-				for(u8 j=0;j<2;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSET.Y[i], &inB, 2);
-			}
-			break;
-		case 1:
-			add =  HV_VS_ADDRESS;
-			CSENSE_VS.No = EEPROM_READ(add++);
-			for(u8 i=0;i<CSENSE_VS.No;i++)
-			{
-				for(u8 j=0;j<2;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_VS.X[i], &inB, 2);
+/* ── EEPROM 레코드 ─────────────────────────────────────────────── */
+
+static u16 cal_ee_addr(u8 type) { return (u16)(CAL_EE_BASE + type * CAL_EE_SLOT); }
+
+/** data 를 EEPROM 에 기록하고 되읽어 비교. @return 1 성공 */
+static u8 cal_ee_save(u8 type, const u8 *d)
+{
+	u8  no  = d[0];
+	u16 dn  = (u16)(6 * no);
+	u16 n   = (u16)(CAL_EE_HDR + dn);
+	u16 add = cal_ee_addr(type);
+	u32 magic = CAL_EE_MAGIC;
+	u16 crc;
+	u8  hdr2[2] = { type, no };
+
+	crc = cal_crc16(0xFFFF, hdr2, 2);
+	crc = cal_crc16(crc, &d[1], dn);
+
+	memcpy(&s_cal_rec[0], &magic, 4);
+	s_cal_rec[4] = type;
+	s_cal_rec[5] = no;
+	memcpy(&s_cal_rec[6], &crc, 2);
+	memcpy(&s_cal_rec[CAL_EE_HDR], &d[1], dn);
+
+	EEPROM_WRITE_BUF(add, s_cal_rec, n);
+
+	for (u16 i = 0; i < n; i++)
+		if (EEPROM_READ((u16)(add + i)) != s_cal_rec[i]) return 0;
+	return 1;
+}
+
+/** EEPROM 레코드가 유효하면 RAM 에 넣는다. @return 1 = EEPROM 값 사용 */
+static u8 cal_ee_load(u8 type)
+{
+	u16 add = cal_ee_addr(type);
+	u32 magic;
+	u16 crc, dn;
+	u8  no, hdr2[2];
+
+	for (u16 i = 0; i < CAL_EE_HDR; i++) s_cal_rec[i] = EEPROM_READ((u16)(add + i));
+	memcpy(&magic, &s_cal_rec[0], 4);
+	no = s_cal_rec[5];
+	if (magic != CAL_EE_MAGIC || s_cal_rec[4] != type) return 0;
+	if (no < 2 || no > CAL_NO) return 0;
+	memcpy(&crc, &s_cal_rec[6], 2);
+
+	/* data 앞에 No 를 붙여 [No][data] 형식으로 만든다 (cal_check / cal_apply 공용) */
+	dn = (u16)(6 * no);
+	s_cal_rec[CAL_EE_HDR - 1] = no;
+	for (u16 i = 0; i < dn; i++)
+		s_cal_rec[CAL_EE_HDR + i] = EEPROM_READ((u16)(add + CAL_EE_HDR + i));
+
+	hdr2[0] = type; hdr2[1] = no;
+	if (cal_crc16(cal_crc16(0xFFFF, hdr2, 2), &s_cal_rec[CAL_EE_HDR], dn) != crc) return 0;
+	if (!cal_check(type, &s_cal_rec[CAL_EE_HDR - 1], (u16)(1 + dn))) return 0;
+
+	cal_apply(type, &s_cal_rec[CAL_EE_HDR - 1]);
+	return 1;
+}
+
+/** 레코드 무효화 (magic 만 지운다) */
+static void cal_ee_erase(u8 type)
+{
+	u8 z[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
+	EEPROM_WRITE_BUF(cal_ee_addr(type), z, 4);
+}
 
 
-				for(u8 j=0;j<4;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_VS.Y[i], &inB, 4);
-			}
-			break;
-		case 2:
-			add =  HV_IS_ADDRESS;
-			CSENSE_IS.No = EEPROM_READ(add++);
-			for(u8 i=0;i<CSENSE_IS.No;i++)
-			{
-				for(u8 j=0;j<2;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_IS.X[i], &inB, 2);
+/* ── 공개 함수 ────────────────────────────────────────────────── */
 
-
-				for(u8 j=0;j<4;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_IS.Y[i], &inB, 4);
-			}
-			break;
-		case 3:
-			add =  FAN_VS_ADDRESS;
-			CSENSE_FAN_VS.No = EEPROM_READ(add++);
-			for(u8 i=0;i<CSENSE_FAN_VS.No;i++)
-			{
-				for(u8 j=0;j<2;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_FAN_VS.X[i], &inB, 2);
-
-
-				for(u8 j=0;j<4;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_FAN_VS.Y[i], &inB, 4);
-			}
-			break;
-		case 4:
-			add =  CV_DAC_ADDRESS;
-			CSET_CV.No = EEPROM_READ(add++);
-			for(u8 i=0;i<CSET_CV.No;i++)
-			{
-				for(u8 j=0;j<4;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSET_CV.X[i], &inB, 4);
-
-
-				for(u8 j=0;j<2;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSET_CV.Y[i], &inB, 2);
-			}
-			break;
-		case 5:
-			add =  BIAS_VS_ADDRESS;
-			CSENSE_ION_BIAS_VS.No = EEPROM_READ(add++);
-			for(u8 i=0;i<CSENSE_ION_BIAS_VS.No;i++)
-			{
-				for(u8 j=0;j<2;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_ION_BIAS_VS.X[i], &inB, 2);
-
-
-				for(u8 j=0;j<4;j++) inB[j] = EEPROM_READ(add++);
-				memcpy(&CSENSE_ION_BIAS_VS.Y[i], &inB, 4);
-			}
-			break;
+/** 부팅: 기본값 → EEPROM 이 유효하면 덮어쓴다 (EEPROM 에 쓰지는 않는다). */
+void CAL_Init_All(void)
+{
+	for (u8 t = 0; t < CAL_TYPE_NUM; t++) {
+		cal_default(t);
+		s_cal_src[t] = cal_ee_load(t);
 	}
 }
 
+/** 1 = EEPROM 값, 0 = F/W 기본값 */
+u8 CAL_Source(u8 type) { return (type < CAL_TYPE_NUM) ? s_cal_src[type] : 0; }
+
+/**
+ * UART 0xA0 — d = [No][No × 6 B], len = d 길이.
+ *   No = 0 : EEPROM 레코드를 지우고 F/W 기본값으로 되돌린다.
+ *   그 외  : 검사 → EEPROM 기록·검증 → 성공했을 때만 RAM 교체.
+ * 실패하면 RAM 은 그대로 → 서버가 0xA1 되읽기에서 불일치로 알아챈다.
+ */
+u8 CAL_Table_Write(u8 type, const u8 *src, u16 len)
+{
+	static u8 d[CAL_DATA_MAX];
+
+	if (type >= CAL_TYPE_NUM || len < 1 || len > CAL_DATA_MAX) return CAL_ERR_DATA;
+	/* RxQue1.data 는 10 ms 타이머 인터럽트가 다음 프레임으로 덮어쓸 수 있다 —
+	 * EEPROM 기록(수백 ms) 전에 복사해 둔다 */
+	memcpy(d, src, len);
+
+	if (d[0] == 0) {
+		cal_ee_erase(type);
+		cal_default(type);
+		s_cal_src[type] = 0;
+		return CAL_OK;
+	}
+	if (!cal_check(type, d, len)) return CAL_ERR_DATA;
+	if (!cal_ee_save(type, d))    return CAL_ERR_EEPROM;
+
+	cal_apply(type, d);
+	s_cal_src[type] = 1;
+	return CAL_OK;
+}
+
+/* 이전 이름 호환 — RAM 테이블을 EEPROM 에 / EEPROM 에서 RAM 으로 */
+void CAL_Data_Write(u8 type)
+{
+	static u8 buf[CAL_DATA_MAX];
+	u16 n = CAL_Pack(type, buf);
+	if (n && cal_check(type, buf, n) && cal_ee_save(type, buf)) s_cal_src[type] = 1;
+}
+
+void CAL_Data_Read(u8 type)
+{
+	if (type < CAL_TYPE_NUM && cal_ee_load(type)) s_cal_src[type] = 1;
+}
 
 
 ////////// Cal. 수정코드
@@ -433,7 +535,7 @@ u16 add=0;
 			CSENSE_ION_BIAS_VS.X[add]=14863;	CSENSE_ION_BIAS_VS.Y[add]=59.9;		add++;
 			CSENSE_ION_BIAS_VS.X[add]=20105;	CSENSE_ION_BIAS_VS.Y[add]=80.2;		add++;
 			CSENSE_ION_BIAS_VS.X[add]=25237;	CSENSE_ION_BIAS_VS.Y[add]=100.2;	add++;
-			CSENSE_ION_BIAS_VS.X[add]=22730;	CSENSE_ION_BIAS_VS.Y[add]=109.8;	add++;
+			CSENSE_ION_BIAS_VS.X[add]=27730;	CSENSE_ION_BIAS_VS.Y[add]=109.8;	add++;	//2026-09-27 오타 수정 (22730 → 27730)
 			CSENSE_ION_BIAS_VS.X[add]=30380;	CSENSE_ION_BIAS_VS.Y[add]=120.1;	add++;
 			CSENSE_ION_BIAS_VS.X[add]=32892;	CSENSE_ION_BIAS_VS.Y[add]=129.9;	add++;
 			CSENSE_ION_BIAS_VS.X[add]=35490;	CSENSE_ION_BIAS_VS.Y[add]=139.9;	add++;
@@ -447,7 +549,7 @@ u16 add=0;
 			CSENSE_ION_BIAS_VS.X[add]=14863;	CSENSE_ION_BIAS_VS.Y[add]=59.9;		add++;
 			CSENSE_ION_BIAS_VS.X[add]=20105;	CSENSE_ION_BIAS_VS.Y[add]=80.2;		add++;
 			CSENSE_ION_BIAS_VS.X[add]=25237;	CSENSE_ION_BIAS_VS.Y[add]=100.2;	add++;
-			CSENSE_ION_BIAS_VS.X[add]=22730;	CSENSE_ION_BIAS_VS.Y[add]=109.8;	add++;
+			CSENSE_ION_BIAS_VS.X[add]=27730;	CSENSE_ION_BIAS_VS.Y[add]=109.8;	add++;	//2026-09-27 오타 수정 (22730 → 27730)
 			CSENSE_ION_BIAS_VS.X[add]=30380;	CSENSE_ION_BIAS_VS.Y[add]=120.1;	add++;
 			CSENSE_ION_BIAS_VS.X[add]=32892;	CSENSE_ION_BIAS_VS.Y[add]=129.9;	add++;
 			CSENSE_ION_BIAS_VS.X[add]=35490;	CSENSE_ION_BIAS_VS.Y[add]=139.9;	add++;

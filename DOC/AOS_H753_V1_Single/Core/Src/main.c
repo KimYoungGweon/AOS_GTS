@@ -56,6 +56,13 @@ TIM_HandleTypeDef htim4;
 
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
+/* ── 2026-10-17 V2 보드(AOS Control_V_2_0_0A) UART 재배치 ★ ─────────────────
+ * 내장 ESP32(브리지) 의 UART2(GPIO16/17) 가 STM32 USART1(PA9/PA10) 에 묶여 있다.
+ *   USART1 : PC 프로토콜 (UART_PC.c)  38400 8-N-1, RX 인터럽트   ← ESP32 브리지
+ *   USART2 : LCD 송신 (UART_LCD.c)    9600                      → J_PC 커넥터
+ * V1.7 까지는 반대였다(USART2=PC, USART1=LCD). .ioc 도 같이 바꿨다.          */
+#define HUART_PC    huart1
+#define HUART_LCD   huart2
 
 /* USER CODE BEGIN PV */
 
@@ -135,7 +142,7 @@ int main(void)
 
   	HAL_TIM_Base_Start_IT(&htim2);
   	HAL_TIM_Base_Start_IT(&htim3);
-  	HAL_UART_Receive_IT(&huart2, &rx1_byte, 1);
+  	HAL_UART_Receive_IT(&HUART_PC, &rx1_byte, 1);
 
   	System_Init();
 
@@ -162,7 +169,7 @@ int main(void)
 		{
 			MData.FLAG.UART_ERROR_RECOVER=false;
 			MData.UART_RECOVER_Count++;
-			UART2_Recover();
+			UART_PC_Recover();
 		}
 	}
   /* USER CODE END 3 */
@@ -570,7 +577,7 @@ static void MX_USART1_UART_Init(void)
 
   /* USER CODE END USART1_Init 1 */
   huart1.Instance = USART1;
-  huart1.Init.BaudRate = 9600;
+  huart1.Init.BaudRate = 38400;   /* 2026-10-17 PC 프로토콜(ESP32 브리지) */
   huart1.Init.WordLength = UART_WORDLENGTH_8B;
   huart1.Init.StopBits = UART_STOPBITS_1;
   huart1.Init.Parity = UART_PARITY_NONE;
@@ -618,7 +625,7 @@ static void MX_USART2_UART_Init(void)
 
   /* USER CODE END USART2_Init 1 */
   huart2.Instance = USART2;
-  huart2.Init.BaudRate = 38400;
+  huart2.Init.BaudRate = 9600;    /* 2026-10-17 LCD */
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
   huart2.Init.StopBits = UART_STOPBITS_1;
   huart2.Init.Parity = UART_PARITY_NONE;
@@ -924,51 +931,51 @@ void FRQ_CAL_CTL()
 }
 void UART_Data_Send(u16 size, u8 *data)
 {
-	HAL_UART_Transmit(&huart2, data, size, 1000);
+	HAL_UART_Transmit(&HUART_PC, data, size, 1000);
 }
 
 void UART_Data_Send_LCD(u16 size, u8 *data)
 {
-	HAL_UART_Transmit(&huart1, data, size, 1000);
+	HAL_UART_Transmit(&HUART_LCD, data, size, 1000);
 }
 
 
-void UART2_Recover(void)
+void UART_PC_Recover(void)   /* 2026-10-17: UART2_Recover → PC 포트(USART1) 복구 */
 {
     // 1) UART disable
-    CLEAR_BIT(huart2.Instance->CR1, USART_CR1_UE);
+    CLEAR_BIT(HUART_PC.Instance->CR1, USART_CR1_UE);
     __DSB();
 
     // 2) UART clock OFF (Hard reset)
-    __HAL_RCC_USART2_CLK_DISABLE();
+    __HAL_RCC_USART1_CLK_DISABLE();
     HAL_Delay(2);
 
     // 3) Clear error flags (safety)
-    __HAL_UART_CLEAR_OREFLAG(&huart2);
-    __HAL_UART_CLEAR_FEFLAG(&huart2);
-    __HAL_UART_CLEAR_NEFLAG(&huart2);
-    __HAL_UART_CLEAR_PEFLAG(&huart2);
-    __HAL_UART_CLEAR_IDLEFLAG(&huart2);
+    __HAL_UART_CLEAR_OREFLAG(&HUART_PC);
+    __HAL_UART_CLEAR_FEFLAG(&HUART_PC);
+    __HAL_UART_CLEAR_NEFLAG(&HUART_PC);
+    __HAL_UART_CLEAR_PEFLAG(&HUART_PC);
+    __HAL_UART_CLEAR_IDLEFLAG(&HUART_PC);
 
     // 4) UART clock ON
-    __HAL_RCC_USART2_CLK_ENABLE();
+    __HAL_RCC_USART1_CLK_ENABLE();
 
     // 5) HAL 재초기화
-    HAL_UART_DeInit(&huart2);
-    HAL_UART_Init(&huart2);
+    HAL_UART_DeInit(&HUART_PC);
+    HAL_UART_Init(&HUART_PC);
 
     // 6) RX FIFO flush (H7에서 매우 중요)
-    huart2.Instance->RQR |= USART_RQR_RXFRQ;
+    HUART_PC.Instance->RQR |= USART_RQR_RXFRQ;
 
     // 7) RX Interrupt 재시작
-    HAL_UART_Receive_IT(&huart2, &rx1_byte, 1);
+    HAL_UART_Receive_IT(&HUART_PC, &rx1_byte, 1);
 }
 
 
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-    if(huart->Instance == USART2)
+    if(huart->Instance == HUART_PC.Instance)   /* 2026-10-17 USART1 = ESP32 브리지 */
     {
         // rx1_byte에 수신된 데이터가 들어옴!
         // TODO: 원하는 데이터 처리 코드 작성
@@ -977,7 +984,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     	RxQue1.Buf[RxQue1.Head++] = rx1_byte;
     	RxQue1.Head %= CMD_QUEUE_SIZE;
         // 예시: 다음 수신 인터럽트 재시작
-        HAL_UART_Receive_IT(&huart2, &rx1_byte, 1);
+        HAL_UART_Receive_IT(&HUART_PC, &rx1_byte, 1);
     }
 }
 

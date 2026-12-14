@@ -59,7 +59,7 @@
 extern TIM_HandleTypeDef htim2;
 extern TIM_HandleTypeDef htim3;
 extern TIM_HandleTypeDef htim4;
-extern UART_HandleTypeDef huart2;
+extern UART_HandleTypeDef huart1;   /* 2026-10-17 PC 프로토콜 = USART1 (내장 ESP32 브리지) */
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -245,18 +245,18 @@ void TIM4_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles USART2 global interrupt.
+  * @brief This function handles USART1 global interrupt.  (2026-10-17 USART2 → USART1)
   */
-void USART2_IRQHandler(void)
+void USART1_IRQHandler(void)
 {
-  /* USER CODE BEGIN USART2_IRQn 0 */
+  /* USER CODE BEGIN USART1_IRQn 0 */
 
-	uint32_t isr = huart2.Instance->ISR;
+	uint32_t isr = huart1.Instance->ISR;
 
 	// Overrun Error
 	if (isr & USART_ISR_ORE)
 	{
-		__HAL_UART_CLEAR_OREFLAG(&huart2);
+		__HAL_UART_CLEAR_OREFLAG(&huart1);
 		MData.FLAG.UART_ERROR_RECOVER=true;
 		return;
 	}
@@ -264,7 +264,7 @@ void USART2_IRQHandler(void)
 	// Framing Error
 	if (isr & USART_ISR_FE)
 	{
-		__HAL_UART_CLEAR_FEFLAG(&huart2);
+		__HAL_UART_CLEAR_FEFLAG(&huart1);
 		MData.FLAG.UART_ERROR_RECOVER=true;
 		return;
 	}
@@ -272,16 +272,16 @@ void USART2_IRQHandler(void)
 	// Noise Error
 	if (isr & USART_ISR_NE)
 	{
-		__HAL_UART_CLEAR_NEFLAG(&huart2);
+		__HAL_UART_CLEAR_NEFLAG(&huart1);
 		MData.FLAG.UART_ERROR_RECOVER=true;
 		return;
 	}
 
-  /* USER CODE END USART2_IRQn 0 */
-  HAL_UART_IRQHandler(&huart2);
-  /* USER CODE BEGIN USART2_IRQn 1 */
+  /* USER CODE END USART1_IRQn 0 */
+  HAL_UART_IRQHandler(&huart1);
+  /* USER CODE BEGIN USART1_IRQn 1 */
 
-  /* USER CODE END USART2_IRQn 1 */
+  /* USER CODE END USART1_IRQn 1 */
 }
 
 /* USER CODE BEGIN 1 */

@@ -11,7 +11,7 @@
 
 | # | 변경 | 영향 |
 |---|---|---|
-| 1 | DMM → **Keysight 34461A**, LAN **192.168.0.7** ✔ | 5장 측정 구성 |
+| 1 | DMM → **Keysight 34461A**, LAN **192.168.0.12** ✔ | 5장 측정 구성 |
 | 2 | 캘리브레이션 시작 전 **EEPROM 보정 테이블을 선형 기본값으로 초기화** ✔ | 3.1 |
 | 3 | **수동 조작으로 최소·최대 범위를 정한 뒤** 그 범위 안에서 자동 보정 ✔ | 3.2. 고정 "30 V 점프" 대신 |
 | 4 | 보정 끝나면 **F/W EEPROM 에 저장** ✔ | 3.4 |
@@ -161,18 +161,20 @@ for DAC in 범위 안의 정해진 DAC 목록:
 
 | # | 위치 | 현재 | 조치 |
 |---|---|---|---|
-| 1 | `CAL_CTL.h` | `#define CAL_NO 40` | **101** 로. RAM 은 테이블당 ~610 B |
-| 2 | `CAL_CTL.c` EEPROM 주소 | 테이블 간격 0x200 (512 B) | 101 포인트 = `1 + 101×6 = 607 B` → 다음 테이블 침범. **주소 재배치** (0x1000 SHALLOW_2D, 0x4000 HMAP_CFG 피해서) |
-| 3 | `MyCTL.c` `System_Init()` | 부팅마다 `Set_Cal_Default_*()` → `CAL_Data_Write(0..5)` → `CAL_Data_Read(0..5)` | **EEPROM 먼저 읽고 유효하면 사용, 무효면 기본값** (No 2~101 체크 + magic/CRC) |
+| 1 | `CAL_CTL.h` | `#define CAL_NO 40` | **101** 로. RAM 은 테이블당 ~610 B ✔ 2026-09-27 |
+| 2 | `CAL_CTL.c` EEPROM 주소 | 테이블 간격 0x200 (512 B) | 101 포인트 = `1 + 101×6 = 607 B` → 다음 테이블 침범. **주소 재배치** (0x1000 SHALLOW_2D, 0x4000 HMAP_CFG 피해서) ✔ 0x2000 + type×0x400, magic·CRC 레코드 |
+| 3 | `MyCTL.c` `System_Init()` | 부팅마다 `Set_Cal_Default_*()` → `CAL_Data_Write(0..5)` → `CAL_Data_Read(0..5)` | **EEPROM 먼저 읽고 유효하면 사용, 무효면 기본값** (No 2~101 체크 + magic/CRC) ✔ `CAL_Init_All()` |
 | 4 | UART 명령 | raw DAC 설정·raw ADC 읽기 없음 | 3.5 일부 구간 보정에 필요 → 4.3 |
 
 ### 4.2 버그 (이번에 같이 수정 권장)
 
+> 2026-09-27 STM32 수정 완료 — 상세: `DOC/AOS_H753_V1_Single_프로그램_수정_사항_정리.md` 10장. `CMD_CAL_WRITE` 에 개수·길이·X 오름차순 검사 + EEPROM 되읽기 검증 후 RAM 교체, type 5 처리, EEPROM 페이지 쓰기 추가
+
 | # | 위치 | 내용 |
 |---|---|---|
-| 5 | `CAL_Data_Write()` case 4 (CV_DAC) | **`break` 누락** → CV 저장 시 BIAS_VS 까지 기록 |
-| 6 | `HV_SET_Control()` 램프 | `tVolt += (i+1)*HV_Step` → 누적 증가로 목표 초과 가능 (고압 안전). `tVolt += HV_Step` 의도 |
-| 7 | `Parameter_Set_Control(hv, frq, duty, cv)` | 인자 이름 뒤바뀜 (`hv` → CV DAC, `cv` → HV DAC) ❓ 호출부 확인 |
+| 5 | `CAL_Data_Write()` case 4 (CV_DAC) | **`break` 누락** → CV 저장 시 BIAS_VS 까지 기록 ✔ 재작성 |
+| 6 | `HV_SET_Control()` 램프 | `tVolt += (i+1)*HV_Step` → 누적 증가로 목표 초과 가능 (고압 안전). `tVolt += HV_Step` 의도 ✔ 목표를 넘지 않는 30 V 램프 |
+| 7 | `Parameter_Set_Control(hv, frq, duty, cv)` | 인자 이름 뒤바뀜 (`hv` → CV DAC, `cv` → HV DAC) — 호출부(ScanCTL D_SCAN)는 순서대로 넘김. **그대로 둠** (사용자 결정 2026-09-27) |
 
 ### 4.3 UART 명령
 
@@ -196,16 +198,16 @@ CAL type: 0=HV_DAC, 1=HV_VS(ADC), 2=HV_IS, 3=FAN_VS, 4=CV_DAC, 5=BIAS_VS
 ## 5. 측정 구성
 
 ```
-[브라우저] ─HTTP─▶ [GTS 서버 192.168.0.6] ─TCP 5025 / SCPI─▶ [DMM 34461A 192.168.0.7] ✔
+[브라우저] ─HTTP─▶ [GTS 서버 192.168.0.6] ─TCP 5025 / SCPI─▶ [DMM 34461A 192.168.0.12] ✔
                           │
                           └─UDP 5500─▶ [gts_aos_bridge ESP32] ─UART2 38400─▶ [AOS STM32H753] ✔
                                                                    LTC2602 ch1 → HV,  ch0 → CV
                                                                    ADC (AD7739 16bit → MCP3202 12bit) ← HV 분압
 ```
 
-- DMM **Keysight 34461A**, **LAN 192.168.0.7** ✔
+- DMM **Keysight 34461A**, **LAN 192.168.0.12** ✔
   - SCPI raw socket **TCP 5025**, 명령 끝 `\n`, 동시 접속 1개
-  - 연결 확인: `printf '*IDN?\n' | nc -w 2 192.168.0.7 5025`
+  - 연결 확인: `printf '*IDN?\n' | nc -w 2 192.168.0.12 5025`
   - 레인지 **고정** ✔ (2026-09-27): **HV 측정 1000 V, CV 측정 10 V** (AUTO 안 씀)
   - 측정 예: `CONF:VOLT:DC 1000` → `VOLT:DC:NPLC 10` ❓ → `READ?`
 - **서버 ↔ AOS: `gts_aos_bridge` (UDP 5500) 경유** ✔ (2026-09-27 확정)
@@ -254,7 +256,7 @@ CAL type: 0=HV_DAC, 1=HV_VS(ADC), 2=HV_IS, 3=FAN_VS, 4=CV_DAC, 5=BIAS_VS
 7. CV DAC 식 `65535/10 × (V+5)` 확인
 8. 브리지 신규 UDP 명령 번호, 버퍼 확대 방식 (1024 vs 분할)
 
-확정 (2026-09-24 ~ 27): 고정 DAC 에서 실측 기록 / CV 는 ADC 없음 / 최대 101 포인트 / 대상 HV_DAC·HV_ADC·CV_DAC / HV 최대 200 V / 간격 HV 2 V·CV 0.1 V 기본 / 범위·간격 사용자 조절 / 출력 시작이 늦으면 HW 조정 / 일부 구간 보정 / 검증 / 합격은 사용자 판정 / SN 별 비교 / **DMM 34461A @ 192.168.0.7, HV 1000 V · CV 10 V 레인지** / **보정 전 EEPROM 선형 초기화** / **수동으로 최소·최대 결정 후 자동** / **끝나면 EEPROM 저장** / **ADC AD7739 16 bit → MCP3202 12 bit** / **CAL_CTL.c/.h 현존** / **서버 ↔ AOS = gts_aos_bridge UDP**
+확정 (2026-09-24 ~ 27): 고정 DAC 에서 실측 기록 / CV 는 ADC 없음 / 최대 101 포인트 / 대상 HV_DAC·HV_ADC·CV_DAC / HV 최대 200 V / 간격 HV 2 V·CV 0.1 V 기본 / 범위·간격 사용자 조절 / 출력 시작이 늦으면 HW 조정 / 일부 구간 보정 / 검증 / 합격은 사용자 판정 / SN 별 비교 / **DMM 34461A @ 192.168.0.12, HV 1000 V · CV 10 V 레인지** / **보정 전 EEPROM 선형 초기화** / **수동으로 최소·최대 결정 후 자동** / **끝나면 EEPROM 저장** / **ADC AD7739 16 bit → MCP3202 12 bit** / **CAL_CTL.c/.h 현존** / **서버 ↔ AOS = gts_aos_bridge UDP**
 
 ---
 
@@ -262,8 +264,9 @@ CAL type: 0=HV_DAC, 1=HV_VS(ADC), 2=HV_IS, 3=FAN_VS, 4=CV_DAC, 5=BIAS_VS
 
 1. 목업 확정 ✔ (2026-09-27)
 2. 서버 API ✔ 구현·시뮬레이터 시험 (2026-09-27) — `DOC/GTS_CAL_API.md` (`/api/cal/...`: 세션·제어권, DMM, 브리지 명령, 스윕 작업, 테이블 백업/쓰기, 검증, 이력)
-3. DB 설계 (보정 세션, 원시 포인트, 테이블 스냅샷, 검증·판정) ← 다음
-4. 브리지 수정 (5.1) + F/W 수정 (4.1 · 4.2 · 4.3)
+3. DB ✔ (2026-09-27) — 스키마 v1.5 `cal_session · cal_table · cal_point`, 이력·비교 API
+4. 웹 `pages/calibration.js` (목업 5-1 ~ 5-6) ← 다음
+5. 브리지 수정 (5.1) + F/W 수정 (4.1 · 4.2 · 4.3)
 
 ### 화면 설계 방침 ✔ (2026-09-27)
 

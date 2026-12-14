@@ -9,6 +9,7 @@
 #include "command.h"
 #include "util.h"
 #include "MyGPIOSet.h"
+#include "UART_PC.h"
 
 // =========================================================
 // Heatmap 측정 (구 Twin.c)
@@ -214,6 +215,23 @@ void Hmap_OnReceive_Abort(void)
 //   Inner loop: LFV (point index, 0..lfv_count-1)
 //   → 전체 완료 후 CMD_HMAP_DATA(0x86) 1회 송신
 // =========================================================
+// ---------------------------------------------------------
+// 2026-09-27: 측정 중 중단 요청을 바로 본다.
+//   1장(≈17 s) 동안 메인 루프가 돌지 않아 RxMessage_CTL_PC() 가 명령을 처리하지 못한다.
+//   수신 인터럽트가 프레임을 다 받아 두었으면(HOST_Received) 명령만 엿보고 abort 플래그를 세운다.
+//   명령 자체는 이 장이 끝난 뒤 메인 루프가 정상 처리한다 (소비하지 않음).
+//   일시정지는 여기서 보지 않는다 — 장 단위로 멈추는 게 맞다.
+// ---------------------------------------------------------
+static void hmap_peek_abort(void)
+{
+    if (!MData.FLAG.HOST_Received) return;
+    if ((RxQue1.cmd == CMD_HMAP_RUN_CTRL && RxQue1.size >= 1 && RxQue1.data[0] == HMAP_CTL_ABORT) ||
+        RxQue1.cmd == CMD_HMAP_ABORT) {
+        MData.HMAP.abort_flag = 1;
+        g_hmap_run.abort_req  = 1;
+    }
+}
+
 void Hmap_Scan_Run(void)
 {
     MData.HMAP.scan_running = 1;
@@ -224,6 +242,7 @@ void Hmap_Scan_Run(void)
     apply_common();
 
     for (u16 cv_idx = 0; cv_idx < MData.HMAP.cv_count; cv_idx++) {
+        hmap_peek_abort();
         if (MData.HMAP.abort_flag) { status = 1; break; }
 
         float cv = MData.HMAP.cv_start + cv_idx * MData.HMAP.cv_step;
@@ -231,6 +250,7 @@ void Hmap_Scan_Run(void)
 
         for (u16 lfv_idx = 0; lfv_idx < MData.HMAP.lfv_count; lfv_idx++)
         {
+            hmap_peek_abort();
             if (MData.HMAP.abort_flag) { status = 1; break; }
 
             float lfv = MData.HMAP.lfv_start + lfv_idx * MData.HMAP.lfv_step;
@@ -249,7 +269,10 @@ void Hmap_Scan_Run(void)
     MData.HMAP.done_elapsed_ms = HAL_GetTick() - t_start;
 
     delay_ms(100);
-    Hmap_CMD_Send_CTL(CMD_HMAP_DATA, 2000);
+    // 순회(run) 중에 중단됐으면 반쪽 heatmap 을 올리지 않는다 — 나머지 행은 앞 장의 값이다.
+    // 단발 측정(0x80)은 예전처럼 올린다.
+    if (!(status && g_hmap_run.state == HMAP_RUN_RUNNING))
+        Hmap_CMD_Send_CTL(CMD_HMAP_DATA, 2000);
 
     MData.HMAP.scan_running = 0;
     MData.HMAP.abort_flag   = 0;

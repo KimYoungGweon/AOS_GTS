@@ -40,6 +40,8 @@ void TIM2_Int_1msec()
 
 	MData.TM.delay_cnt++;
 	MData.TM.wait_delay_cnt++;
+	MData.TM.net_led++;
+	if(MData.TM.net_age < 60000) MData.TM.net_age++;
 
 	if(MData.TM.msec>=1000)
 	{
@@ -114,23 +116,9 @@ void System_Init()
 
 
 
-	Set_Cal_Default_Factor_DAC_HV();
-	Set_Cal_Default_Factor_DAC_CV();
-
-
-
-	Set_Cal_Default_Factor_ADC_VS_FAN();
-
-	Set_Cal_Default_Factor_ADC_ION_BIAS();
-
-	Set_Cal_Default_Factor_ADC_VS_HV();
-	Set_Cal_Default_Factor_ADC_IS_HV();
-
-
-	//Set_Cal_Default_Factor_MCP4161_FAN();
-
-	for(u8 i=0;i<6;i++) CAL_Data_Write(i);
-	for(u8 i=0;i<6;i++) CAL_Data_Read(i);
+	/* 2026-09-27: 보정 테이블 — SN 별 기본값을 채운 뒤 EEPROM(v2) 이 유효하면 그것을 쓴다.
+	 * 예전에는 부팅마다 기본값을 EEPROM 에 덮어써서 저장한 보정이 사라졌다. */
+	CAL_Init_All();
 
 
 
@@ -271,6 +259,23 @@ void Buzzer_Off()
 }
 
 
+// 2026-10-17 ESP32 브리지의 서버 연결 상태 → YELLOW LED(PB8)
+//   CMD_NET_STATUS(0x92) 1 = 0.5초 점멸, 0 = Off. 5초간 명령이 없으면(ESP32 무응답) Off.
+void Net_LED_Control()
+{
+	if(MData.TM.net_age >= 5000 || MData.NetStatus == 0)
+	{
+		DO_YELLOW(false);
+		MData.TM.net_led = 0;
+		return;
+	}
+	if(MData.TM.net_led >= 500)
+	{
+		MData.TM.net_led = 0;
+		HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_8);
+	}
+}
+
 void Main_CTL()
 {
 	if(MData.TM.LED>=200)
@@ -278,6 +283,8 @@ void Main_CTL()
 		MData.TM.LED=0;
 		MData.FLAG.LED=true;
 	}
+
+	Net_LED_Control();
 
 
 	Button_and_JOG_Control();
@@ -498,23 +505,20 @@ u16 value;
 void HV_SET_Control(float volt){
 float tVolt;
 
-	if(MData.SET.RF_HV>MData.OSET.RF_HV)
+	/* 2026-09-27 램프 수정
+	 *  - 예전: tVolt += (i+1)*HV_Step → 30, 90, 180 V … 로 누적되어 목표를 넘어갔다 (고압 안전)
+	 *  - 예전: 비교를 MData.SET.RF_HV 로 해서, 인자 volt 가 다른 호출(Scan·Hmap)에서 램프가 틀렸다
+	 *  → 현재 출력(OSET)에서 volt 까지 HV_Step 씩, 목표를 넘지 않게 올린다. 내릴 때는 바로. */
+	tVolt = MData.OSET.RF_HV;
+	if (volt > tVolt + HV_Step)
 	{
-		if((MData.SET.RF_HV-MData.OSET.RF_HV)>HV_Step)
+		for (tVolt += HV_Step; tVolt < volt; tVolt += HV_Step)
 		{
-			u8 no = (u8)((MData.SET.RF_HV-MData.OSET.RF_HV)/HV_Step);
-			tVolt = MData.OSET.RF_HV;
-			for(u8 i = 0 ; i < no ; i++)
-			{
-				tVolt += (i+1)*HV_Step;
-				HV_Volt_Set(tVolt);
-				delay_ms(100);
-			}
-			HV_Volt_Set(volt);
+			HV_Volt_Set(tVolt);
+			delay_ms(100);
 		}
-		else HV_Volt_Set(volt);
 	}
-	else HV_Volt_Set(volt);
+	HV_Volt_Set(volt);
 
 
 	MData.START_CTL.IsStartFlag=true;

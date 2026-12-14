@@ -9,7 +9,23 @@
 
 #include "mType.h"
 
-#define CAL_NO	40
+/* 2026-09-27: 40 → 101 (웹 자동 캘리브레이션 최대 포인트). RAM 테이블당 ~610 B,
+ * EEPROM 은 CAL_CTL.c 의 v2 레코드 (0x2000 + type×0x400) */
+#define CAL_NO	101
+
+/* CAL type — UART 0xA0/0xA1 의 type 과 같다 */
+#define CAL_TYPE_NUM	6
+#define CAL_T_HV_DAC	0
+#define CAL_T_HV_VS		1
+#define CAL_T_HV_IS		2
+#define CAL_T_FAN_VS	3
+#define CAL_T_CV_DAC	4
+#define CAL_T_BIAS_VS	5
+
+/* CAL_Table_Write() 결과 */
+#define CAL_OK			0
+#define CAL_ERR_DATA	1		/* type · No · 길이 · X 오름차순 · float */
+#define CAL_ERR_EEPROM	2		/* 기록 후 되읽기 불일치 — RAM 은 바뀌지 않음 */
 
 
 
@@ -69,6 +85,10 @@ EXT_CALCTL _CAL_FACT_SET 	CSET_CV;
 EXT_CALCTL _CAL_FACT_SET2 	CSET_FAN;
 
 
+EXT_CALCTL void CAL_Init_All(void);
+EXT_CALCTL u8   CAL_Source(u8 type);
+EXT_CALCTL u16  CAL_Pack(u8 type, u8 *out);
+EXT_CALCTL u8   CAL_Table_Write(u8 type, const u8 *d, u16 len);
 EXT_CALCTL void CAL_Data_Write(u8 type);
 EXT_CALCTL void CAL_Data_Read(u8 type);
 EXT_CALCTL void CAL_for_CV_Save();

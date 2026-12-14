@@ -14,7 +14,7 @@
 #define DO_START(OnOff) 		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, (GPIO_PinState)OnOff) //SINAL
 
 #define DO_LED(OnOff) 			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, (GPIO_PinState)OnOff) //LED
-#define DO_YELLOW(OnOff) 		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, (GPIO_PinState)OnOff) //LED
+#define DO_YELLOW(OnOff) 		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, (GPIO_PinState)OnOff) //LED (V2.0.0A 보드: PB8 = GREEN, PB7 = RED — 서버 연결 표시)
 #define DO_BUZZER(OnOff) 		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, (GPIO_PinState)OnOff) //Buzzer
 
 

@@ -19,6 +19,7 @@
  *   ③ LED 16비트 패턴 시프트.
  */
 #include "aos_ctrl.h"
+#include "aos_hmap.h"
 #include "aos_config.h"
 #include "aos_uart.h"
 
@@ -259,6 +260,7 @@ static void aos_ctrl_task(void *arg)
     uint8_t  bit = 0;
     int32_t  query_ms = 0;
     int32_t  health_ms = 0;
+    int32_t  net_ms = 0;        /* STM32 로 서버 상태(0x92) 보내는 주기 */
     bool     query_pending = false;
 
     while (1) {
@@ -370,6 +372,12 @@ static void aos_ctrl_task(void *arg)
 
         /* ── ② 주기 조회 (0x02) ────────────────────────────────── */
         query_ms += AOS_LED_TICK_MS;
+        if (query_ms >= AOS_QUERY_PERIOD_MS && aos_hmap_active()) {
+            /* heatmap 측정 중 — STM32 는 0x86 을 보낸 뒤 "아무 프레임이나" 오면 수신 확인으로 본다.
+             * 주기 조회가 그 자리를 채우면 깨진 0x86 을 재송신하지 않는다 → 멈춘다 (aos_hmap.c) */
+            query_ms = 0;
+            query_pending = false;
+        }
         if (query_ms >= AOS_QUERY_PERIOD_MS) {
             query_ms = 0;
             aos_uart_state_t u;
@@ -399,14 +407,26 @@ static void aos_ctrl_task(void *arg)
         else if (c.applied)  red_pat = LED_SLOW;    /* 설정은 나갔음         */
         else                 red_pat = LED_OFF;     /* 아직 아무것도 안 보냄 */
 
-        switch (s_link) {
-        case AOS_LINK_OK:        grn_pat = LED_ON;    break;
-        case AOS_LINK_NO_SERVER: grn_pat = LED_SLOW;  break;
-        default:                 grn_pat = LED_OFF;   break;
+        /* GREEN: 서버 업로드 정상일 때만 점멸, 그 외 Off (2026-10-17).
+         * Main Controller 의 ESP32 모듈에는 LED 가 없다 — 같은 상태를
+         * STM32 로 1초마다 보내 보드의 GREEN LED(PB8, F/W 이름 YELLOW) 가 점멸한다.
+         * STM32 는 5초간 못 받으면 스스로 끈다 (ESP32 무응답 표시).      */
+        bool srv_ok = (s_link == AOS_LINK_OK);
+        grn_pat = srv_ok ? LED_SLOW : LED_OFF;
+
+        net_ms += AOS_LED_TICK_MS;
+        if (net_ms >= 1000) {
+            net_ms = 0;
+            uint8_t v = srv_ok ? 1 : 0;
+            aos_uart_send(AOS_UART_NET_STATUS, &v, 1);
         }
 
+#if AOS_LED_ENABLE
         gpio_set_level(AOS_PIN_LED_RED,   (red_pat >> bit) & 1u);
         gpio_set_level(AOS_PIN_LED_GREEN, (grn_pat >> bit) & 1u);
+#else
+        (void)red_pat; (void)grn_pat;   /* V2.0.0A 내장 ESP32: LED 핀 미연결 */
+#endif
         bit = (uint8_t)((bit + 1) % 16);
     }
 }
@@ -425,6 +445,7 @@ bool aos_ctrl_init(void)
     s_st.lf_shape = AOS_DEF_LF_SHAPE;
     s_dirty      = 0;            /* 부팅만으로 STM32 를 건드리지 않는다 */
 
+#if AOS_LED_ENABLE
     gpio_config_t io = {
         .pin_bit_mask = (1ULL << AOS_PIN_LED_RED) | (1ULL << AOS_PIN_LED_GREEN),
         .mode         = GPIO_MODE_OUTPUT,
@@ -435,9 +456,14 @@ bool aos_ctrl_init(void)
     ESP_ERROR_CHECK(gpio_config(&io));
     gpio_set_level(AOS_PIN_LED_RED, 0);
     gpio_set_level(AOS_PIN_LED_GREEN, 0);
+#endif
 
-    xTaskCreate(aos_ctrl_task, "aos_ctrl", 4096, NULL, 5, NULL);
+    xTaskCreate(aos_ctrl_task, "aos_ctrl", 6144,   /* uart_send f[1032] (2026-09-27) */ NULL, 5, NULL);
+#if AOS_LED_ENABLE
     ESP_LOGI(TAG, "ctrl ready (RED=%d GREEN=%d)",
              AOS_PIN_LED_RED, AOS_PIN_LED_GREEN);
+#else
+    ESP_LOGI(TAG, "ctrl ready (no local LED — V2 on-board ESP32, status via 0x92 to STM32)");
+#endif
     return true;
 }

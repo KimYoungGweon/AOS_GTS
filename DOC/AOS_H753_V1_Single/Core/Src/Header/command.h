@@ -85,6 +85,10 @@
 #define CMD_CAL_WRITE_SHALLOW_2D	0xA2
 #define CMD_CAL_QUERY_SHALLOW_2D	0xA3
 
+// 2026-10-17 ESP32 브리지 → F/W : 서버 연결 상태 (1 byte: 0=Off, 1=Blink) → YELLOW LED(PB8)
+//   ESP32 가 1초마다 보낸다. 5초간 안 오면 F/W 가 LED 를 끈다. 응답/부저 없음.
+#define CMD_NET_STATUS				0x92
+
 
 
 // =========================================================

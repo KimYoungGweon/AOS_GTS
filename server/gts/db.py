@@ -16,6 +16,7 @@ import json
 import time
 from collections import deque
 from datetime import datetime, timezone
+from pathlib import Path
 
 try:
     import asyncpg
@@ -23,6 +24,8 @@ except ImportError:                      # 개발 PC 등 — DB 없이도 돌아
     asyncpg = None
 
 from . import config
+
+MIGRATIONS = Path(__file__).resolve().parent.parent / "db" / "migrations"
 
 
 def log(msg):
@@ -92,6 +95,7 @@ class Store:
             self.pool = await asyncpg.create_pool(config.DB_DSN, min_size=1, max_size=8,
                                                   command_timeout=60)
             async with self.pool.acquire() as c:
+                await self._migrate(c)
                 v = await c.fetchval("SELECT value FROM schema_meta WHERE key='version'")
                 rows = await c.fetch("SELECT run_id, device_id FROM run WHERE status='running'")
             self.active_run = {r["device_id"]: r["run_id"] for r in rows}
@@ -101,6 +105,27 @@ class Store:
             self.pool = None
             self.last_error = repr(e)
             log(f"연결 실패: {e!r}")
+
+    async def _migrate(self, c):
+        """db/migrations/v<버전>_*.sql 중 현재 스키마보다 새 것을 차례로 적용 (서버 시작 시)"""
+        cur = await c.fetchval("SELECT value FROM schema_meta WHERE key='version'")
+        ver = lambda t: tuple(int(x) for x in t.split("."))       # noqa: E731
+        todo = []
+        for f in sorted(MIGRATIONS.glob("v*.sql")):
+            fv = f.name[1:].split("_")[0]
+            try:
+                if ver(fv) > ver(cur):
+                    todo.append((ver(fv), f))
+            except ValueError:
+                continue
+        for _v, f in sorted(todo):
+            async with c.transaction():
+                await c.execute("SELECT pg_advisory_xact_lock(7707)")
+                now = await c.fetchval("SELECT value FROM schema_meta WHERE key='version'")
+                if ver(now) >= _v:
+                    continue
+                log(f"스키마 마이그레이션 {f.name} (v{now} → v{'.'.join(map(str, _v))})")
+                await c.execute(f.read_text(encoding="utf-8"))
 
     async def _reconnector(self):
         while True:

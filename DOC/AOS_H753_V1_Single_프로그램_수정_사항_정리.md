@@ -273,6 +273,8 @@ Filter Type 별 HV Min/Max 를 균등분할해 `HV_List` 를 만들어 냈다.
 | 0x0A00 / 0x0C00 / 0x0D00 / 0x1000 | CV_DAC / FAN_VS / BIAS_VS / SHALLOW_2D |
 | **0x4000** | **`__hmap_cfg` (신규, 240 byte)** |
 
+> 2026-09-27: 보정 테이블은 **0x2000 + type×0x400** 으로 옮겼다 (10장). 0x0200~0x0FFF 는 더 이상 쓰지 않는다.
+
 `magic('HMA1') + version + size + chksum` 으로 검증한다.
 비어 있거나 깨졌으면 **조용히 default 로 되돌린다** — 첫 부팅도 이 경로를 탄다.
 `System_Init()` 의 `EEPROM_INIT()` 직후 `Hmap_Cfg_Init()` 에서 1회 로드한다.
@@ -531,3 +533,58 @@ MCP3202 는 DOUT1/DOUT2 두 라인을 한 번에 읽는 구조라 **기존 2ch A
 
 - `DOC/GTS_DB_Design/GTS_DB_Design_Proposal_v1.md` — DB 설계 (v1.3)
 - `DOC/GTS_인수인계_20260922.md` 6-4 — 전체 작업 순서
+
+
+---
+
+## 10. 보정 테이블 · 웹 자동 캘리브레이션 대응 (2026-09-27)
+
+웹 자동 캘리브레이션(`DOC/GTS_CAL_API.md`, `DOC/GTS_HV캘리브레이션_계획.md` 4장) 에 맞춘 수정.
+UART 명령 번호·바이트 배치는 **그대로** (`0xA0 CMD_CAL_WRITE` / `0xA1 CMD_CAL_QUERY`).
+
+| # | 파일 | 전 | 후 |
+|---|---|---|---|
+| 1 | `CAL_CTL.h` | `CAL_NO 40` | **101**. `CAL_T_*`(0~5), `CAL_OK/CAL_ERR_*`, 새 함수 선언 |
+| 2 | `CAL_CTL.c` EEPROM | 0x0200~ 테이블 간격 0x200, 헤더 없음 (101p = 607 B 가 다음 테이블 침범) | **v2 레코드 0x2000 + type×0x400** (1 KB 슬롯). `magic 'CAL2' · type · No · CRC16-MODBUS` + No×6 B (UART 와 같은 배치) |
+| 3 | `MyCTL.c` `System_Init()` | 부팅마다 `Set_Cal_Default_*()` → `CAL_Data_Write(0..5)` → 저장한 보정이 **매번 지워짐** | `CAL_Init_All()` — SN 별 기본값을 채운 뒤 **레코드가 유효하면 EEPROM 값 사용**. 부팅 때 EEPROM 에 쓰지 않음 |
+| 4 | `UART_PC.c` `CMD_CAL_WRITE` | No 검사 없음 (CAL_NO 초과 시 RAM 덮어씀), type 5 무시 | `CAL_Table_Write()` — type 0~5, 2 ≤ No ≤ 101, 길이 = 1+6·No, **X 엄격 오름차순**, float 유한 → EEPROM 기록 → **되읽기 검증 성공 시에만 RAM 교체**. `No = 0` 이면 레코드 삭제 + F/W 기본값 복귀 |
+| 5 | `UART_PC.c` `CMD_CAL_QUERY` | EEPROM 에서 다시 읽고 회신, type 5 누락 | RAM 테이블 회신 (`CAL_Pack`), type 0~5 |
+| 6 | `CAL_Data_Write()` | case 4 (CV_DAC) **`break` 누락** → CV 저장 때 BIAS_VS 도 기록 | 함수 재작성 (switch 없음) |
+| 7 | `EEPROM.c` | byte 쓰기만 (614 B ≈ 3 s, 메인 루프 정지) | `EEPROM_WRITE_BUF()` 페이지 쓰기 (32 B 단위, ≈ 0.1 s) |
+| 8 | `MyCTL.c` `HV_SET_Control()` | `tVolt += (i+1)*HV_Step` → 50→200 V 요청 시 **80, 140, 230, 350, 500 V** 로 목표 초과. 비교도 `SET.RF_HV` 기준이라 Scan·Hmap 의 인자와 어긋남 | 현재 출력(OSET)에서 **인자 `volt` 까지 30 V 씩, 목표를 넘지 않게** (50→200: 80·110·140·170·200). 내릴 때는 바로 |
+| 9 | `UART_PC.c` `Rx_MSG_CTL_PC()` | SIZE > 4096 이면 `data[]` 넘침 | STX 대기로 되돌림 |
+
+- `RxQue1.data` 는 10 ms 타이머 인터럽트가 다음 프레임으로 덮어쓸 수 있어 `CAL_Table_Write()` 가 먼저 복사한 뒤 EEPROM 에 쓴다
+- 응답은 여전히 없다 — 서버가 0xA1 로 되읽어 비교한다 (실패하면 RAM 이 바뀌지 않았으므로 불일치로 드러남)
+- **첫 부팅**: v2 레코드가 없으므로 지금과 같은 SN 별 기본값으로 동작한다. 웹에서 저장한 뒤부터 EEPROM 값
+- 0x0200~0x0FFF 의 옛 데이터는 읽지 않는다 (헤더가 없어 유효성 판단 불가, 어차피 매 부팅 기본값이었음)
+
+### 검증 (2026-09-27, 실장비 전)
+- `arm-none-eabi-gcc 13.2` 로 Core 전체 + HAL 컴파일·링크 통과 (text 58.9 KB, bss 49.8 KB). 수정 파일 새 경고 없음
+- PC 시험: `EEPROM.c` 를 AT25256 SPI 에뮬레이터(64 B 페이지)에 붙여 21 항목 통과 — 빈 EEPROM→기본값, 101p 쓰기(20 페이지), 재부팅 유지, 102p·길이·X 역전·1p·type 6 거부 후 RAM 유지, type 5 쓰기, CV 저장 시 다른 테이블 불변, CRC 손상→기본값, No=0 복귀, 0x2000~0x37FF 밖 미기록. 페이지를 128 B 로 잘못 잡으면 검증 실패로 거부되는 것도 확인
+
+### 확인이 필요한 항목
+- ~~`Set_Cal_Default_Factor_ADC_ION_BIAS()` 기본값 X 역전~~ → **오타 확인, `22730 → 27730` 수정** (모든 SN, 2026-09-27). 선형 보간 예상값 ≈ 27718 과 일치
+- **`Parameter_Set_Control(hv, frq, duty, cv)`** (D_SCAN 전용) — HV/CV 가 뒤바뀐 것처럼 보이나 **사용자 결정으로 그대로 둔다** (2026-09-27)
+- 실장비: 저장 → 전원 재투입 → 0xA1 로 값 유지 확인, HV 30 V 초과 스텝에서 램프 확인
+
+
+---
+
+## 11. 자동 측정(heatmap) 서버 연동 보완 (2026-09-27)
+
+서버 · 브리지 연동(`DOC/GTS_HMAP_측정.md`)에 맞춘 수정. 명령 번호 · 바이트 배치는 그대로.
+
+| # | 파일 | 전 | 후 |
+|---|---|---|---|
+| 1 | `Hmap_Run.c` `Hmap_Run_Start()` | 시작 명령 처리 안에서 `Hmap_Bias_Reset()` (3 s) → 0x8E 회신이 3 s 늦음 | Bias 타이머를 만료로 두어 **첫 `Hmap_Run_Step()` 에서** Bias. 0x8E 는 바로 회신 |
+| 2 | `Hmap.c` `Hmap_Scan_Run()` | 1장(≈17 s) 동안 메인 루프가 안 돌아 중단이 **다음 장 끝**에야 먹음 | `hmap_peek_abort()` — 수신 완료된 프레임(HOST_Received)이 `0x8C abort`/`0x84` 면 점마다 abort 플래그. 명령은 소비하지 않음 (장이 끝나면 정상 처리). 일시정지는 장 단위 유지 |
+| 3 | `Hmap.c` `Hmap_Scan_Run()` | 중단돼도 0x86 을 올림 — 나머지 행은 앞 장 값 | **순회(run) 중 중단이면 0x86 을 올리지 않음**. 단발 측정(0x80)은 예전처럼 |
+| 4 | `Hmap_Run.c` 0x85 송신 3곳 | `TxMessage_CTL_PC` 1회 — 깨지면 서버가 완료를 모름 | `Hmap_CMD_Send_CTL(CMD_HMAP_DONE, 2000)` — 0x86 처럼 수신 확인까지 최대 3회 (브리지 fw 0.3.0 이 0x8D 로 확인) |
+
+- 측정 중 1초 전류(0x03)는 원래 보내지 않는다 (메인 루프 else 가지) — 수정 불필요
+- 빌드 확인: arm-none-eabi-gcc 13.2 전체 컴파일·링크 통과 (text 59.1 KB)
+- 옛 F/W 로도 동작은 한다 (서버가 시작 회신을 6 s 기다림) — 다만 중단이 최대 17 s 늦고, 완료 신호 유실 시 run 이 안 닫힐 수 있음
+
+
+

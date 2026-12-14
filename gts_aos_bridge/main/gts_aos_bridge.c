@@ -10,11 +10,15 @@
  * 이번 범위는 콘솔 P4 (AOS Manual) 의 7가지다.
  *   HV · FRQ · DUTY · CV · LF On/Off · LF_FRQ · LF_VOLT
  * 측정(Twin scan / heatmap)은 범위 밖이다.
+ * 2026-09-27: 웹 자동 캘리브레이션용 0x46~0x4B 추가 (aos_cal.c, fw 0.2.0).
+ * 2026-09-27: heatmap 측정 중계 0x50~0x5B 추가 (aos_hmap.c, fw 0.3.0).
  *
  * 역할 분담
  *   aos_proto.c : UDP 프레임 조립/해석 (GFC 와 동일 규격, 순수 함수)
  *   aos_uart.c  : STM32 UART 게이트웨이 (38400, SIZE 2byte)
  *   aos_ctrl.c  : 파라미터 섀도 + 합치기 + 주기 조회 + LED
+ *   aos_cal.c   : 캘리브레이션 0x46~0x4B (테이블 쓰기/읽기, HV_Vs 평균)
+ *   aos_hmap.c  : heatmap 측정 0x50~0x5B (STM32 0x85~0x8F 중계, 0x86 재전송 큐)
  *   이 파일     : Wi-Fi, 소켓, 명령 디스패치, 주기 상향
  */
 #include <stdio.h>
@@ -40,6 +44,9 @@
 #include "aos_proto.h"
 #include "aos_uart.h"
 #include "aos_ctrl.h"
+#include "aos_cal.h"
+#include "aos_hmap.h"
+#include "dev_id.h"
 
 static const char *TAG = "GTS_AOS";
 
@@ -83,7 +90,9 @@ static void wifi_init_sta(void)
 
     /* 보드마다 다른 hostname. 기본값은 모두 "espressif" 라서, 공유기가
      * hostname 으로 DHCP 리스를 관리하면 두 보드가 같은 IP 를 받는다. */
-    ESP_ERROR_CHECK(esp_netif_set_hostname(netif, AOS_HOSTNAME));
+    char host[32];
+    dev_id_hostname(host, sizeof(host), AOS_HOSTNAME_PREFIX);
+    ESP_ERROR_CHECK(esp_netif_set_hostname(netif, host));
 
 #if AOS_USE_STATIC_IP
     /* DHCP 를 끄고 고정 IP. 충돌을 확실히 없애는 방법이다. */
@@ -111,9 +120,13 @@ static void wifi_init_sta(void)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                &wifi_event_handler, NULL));
 
-    wifi_config_t wc = {
-        .sta = { .ssid = AOS_WIFI_SSID, .password = AOS_WIFI_PASS },
-    };
+    /* 접속 정보: NVS(시리얼 콘솔 WSET 로 저장) 가 있으면 그것, 없으면
+     * wifi_secrets.h 의 컴파일 기본값.                                  */
+    char ssid[33] = AOS_WIFI_SSID, pass[65] = AOS_WIFI_PASS;
+    bool wifi_nvs = dev_id_wifi_get(ssid, sizeof(ssid), pass, sizeof(pass));
+    wifi_config_t wc = {0};
+    strlcpy((char *)wc.sta.ssid,     ssid, sizeof(wc.sta.ssid));
+    strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -124,8 +137,8 @@ static void wifi_init_sta(void)
         ESP_LOGI(TAG, "MAC %02X:%02X:%02X:%02X:%02X:%02X",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     }
-    ESP_LOGI(TAG, "WiFi init done (SSID=%s hostname=%s %s)",
-             AOS_WIFI_SSID, AOS_HOSTNAME,
+    ESP_LOGI(TAG, "WiFi init done (SSID=%s [%s] hostname=%s %s)",
+             ssid, wifi_nvs ? "nvs" : "default", host,
              AOS_USE_STATIC_IP ? "static" : "dhcp");
 }
 
@@ -139,7 +152,7 @@ static bool udp_send(uint8_t cmd, uint16_t seq,
     if (s_sock < 0) return false;
 
     uint8_t f[AOS_MAX_FRAME];
-    int n = aos_frame_build(f, sizeof(f), AOS_DTYPE, AOS_DID, cmd, seq,
+    int n = aos_frame_build(f, sizeof(f), AOS_DTYPE, dev_id_get(), cmd, seq,
                             payload, len);
     if (n < 0) {
         ESP_LOGE(TAG, "build fail cmd=0x%02X len=%u", cmd, len);
@@ -160,6 +173,12 @@ static bool udp_push(uint8_t cmd, const void *payload, uint16_t len)
     return udp_send(cmd, ++s_seq, payload, len);
 }
 
+/* aos_hmap 용 — seq 0 이면 브리지 자체 seq 로 */
+static bool hmap_send(uint8_t cmd, uint16_t seq, const void *payload, uint16_t len)
+{
+    return seq ? udp_send(cmd, seq, payload, len) : udp_push(cmd, payload, len);
+}
+
 static void send_ack(uint8_t ack_cmd, uint8_t result, uint16_t ack_seq)
 {
     aos_ack_t a = { .ack_cmd = ack_cmd, .result = result, .ack_seq = ack_seq };
@@ -171,10 +190,10 @@ static void send_hello(void)
     aos_hello_t h;
     memset(&h, 0, sizeof(h));
     snprintf(h.model, sizeof(h.model), "GTS-AOS");
-    snprintf(h.fw,    sizeof(h.fw),    "0.1.0");
+    snprintf(h.fw,    sizeof(h.fw),    "0.3.0");
     esp_read_mac(h.mac, ESP_MAC_WIFI_STA);
     h.dtype  = AOS_DTYPE;
-    h.did    = AOS_DID;
+    h.did    = dev_id_get();
     h.uptime = (uint32_t)(now_ms() / 1000);
     snprintf(h.ip, sizeof(h.ip), "%s", s_ip);
     udp_push(AOS_CMD_HELLO, &h, sizeof(h));
@@ -232,7 +251,7 @@ static bool current_fresh(const aos_uart_state_t *u)
 #if AOS_AUTO_STATUS
     /* 한가함(측정 프레임 3초 없음) + 전류 없음 + UART 는 살아 있음 → 자동 송신이 꺼진 것 */
     bool idle = (t - s_busy_t) >= AOS_CUR_STALE_MS;
-    if (!fresh && idle && u->link_ok && (t - s_auto_t) >= s_auto_gap) {
+    if (!fresh && idle && u->link_ok && !aos_hmap_active() && (t - s_auto_t) >= s_auto_gap) {
         s_auto_t = t;
         ESP_LOGW(TAG, "전류(0x03) %lld ms 없음 → 0x04 자동 상태 송신 재요청 (다음 간격 %lld ms)",
                  (long long)(s_cur_t ? t - s_cur_t : -1), (long long)s_auto_gap);
@@ -255,22 +274,26 @@ static void send_status(void)
     memset(&s, 0, sizeof(s));
     s.uptime      = (uint32_t)(now_ms() / 1000);
     s.ts          = s.uptime;
-    s.air_p       = u.adc_p;
-    s.air_n       = u.adc_n;
-    s.gas_p       = u.tw_adc_p;
-    s.gas_n       = u.tw_adc_n;
+    bool hm = aos_hmap_active();
+    if (!hm) {          /* 자동 측정(heatmap) 중에는 1초 전류를 싣지 않는다 — 전류는 heatmap(0x59) 으로 간다 */
+        s.air_p   = u.adc_p;
+        s.air_n   = u.adc_n;
+        s.gas_p   = u.tw_adc_p;
+        s.gas_n   = u.tw_adc_n;
+    }
     s.point_count = u.rx_frames;
 
     uint8_t fl = 0;
     if (c.lf_on)   fl |= AOS_FLAG_LF_ON;
     if (c.applied) fl |= AOS_FLAG_APPLIED;
     if (u.link_ok) fl |= AOS_FLAG_UART_OK;
+    if (aos_hmap_active()) fl |= AOS_FLAG_HMAP_RUN;
     s.flags = fl;
 
     uint16_t err = 0;
     if (!u.link_ok)  err |= AOS_ERR_UART_LOST;
     if (!u.have_set) err |= AOS_ERR_NO_REPLY;
-    if (!current_fresh(&u)) err |= AOS_ERR_NO_CURRENT;
+    if (!current_fresh(&u) || hm) err |= AOS_ERR_NO_CURRENT;
     s.err = err;
 
     wifi_ap_record_t ap;
@@ -286,7 +309,7 @@ static void send_status(void)
 static void handle_frame(const aos_frame_t *f)
 {
     if (f->dtype != AOS_DTYPE && f->dtype != AOS_DEV_BCAST) return;
-    if (f->did   != AOS_DID   && f->did   != AOS_DEV_BCAST) return;
+    if (f->did   != dev_id_get() && f->did != AOS_DEV_BCAST) return;
 
     s_last_srv_us = esp_timer_get_time();
 
@@ -339,6 +362,15 @@ static void handle_frame(const aos_frame_t *f)
         send_params(f->seq);
         break;
 
+    case AOS_CMD_BIAS: {                     /* Ion Detection Bias → STM32 0x91 (2026-11-22) */
+        if (f->payload_len < 1 || f->payload[0] > 2) { send_ack(f->cmd, AOS_RES_RANGE, f->seq); break; }
+        uint8_t op = f->payload[0];
+        ESP_LOGW(TAG, "BIAS op=%u (%s)", op, op == 2 ? "시퀀스" : op ? "On" : "Off");
+        bool ok = aos_uart_send(AOS_UART_BIAS_ONOFF, &op, 1);
+        send_ack(f->cmd, ok ? AOS_RES_OK : AOS_RES_UART_FAIL, f->seq);
+        break;
+    }
+
     case AOS_CMD_SYS: {
         uint8_t op = (f->payload_len >= 1) ? f->payload[0] : 0;
         send_ack(f->cmd, AOS_RES_OK, f->seq);
@@ -351,6 +383,8 @@ static void handle_frame(const aos_frame_t *f)
     }
 
     default:
+        if (aos_cal_handle(f)) break;
+        if (aos_hmap_handle(f)) break;
         ESP_LOGW(TAG, "unknown cmd 0x%02X", f->cmd);
         send_ack(f->cmd, AOS_RES_UNKNOWN_CMD, f->seq);
         break;
@@ -381,7 +415,7 @@ static void udp_task(void *arg)
     if (bind(s_sock, (struct sockaddr *)&local, sizeof(local)) < 0)
         ESP_LOGE(TAG, "bind %d failed errno=%d", AOS_LOCAL_PORT, errno);
 
-    struct timeval tv = { .tv_sec = 0, .tv_usec = 100 * 1000 };
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 20 * 1000 };   /* aos_cal_tick 주기 */
     setsockopt(s_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     memset(&s_dest, 0, sizeof(s_dest));
@@ -391,8 +425,10 @@ static void udp_task(void *arg)
 
     ESP_LOGI(TAG, "UDP %s:%d <- local %d  (DTYPE=%d DID=%d)",
              AOS_SERVER_IP, AOS_SERVER_PORT, AOS_LOCAL_PORT,
-             AOS_DTYPE, AOS_DID);
+             AOS_DTYPE, dev_id_get());
 
+    aos_cal_init(udp_send, send_ack);
+    aos_hmap_bind(hmap_send, send_ack);
     send_hello();
     {
         aos_event_t ev = { .ts = (uint32_t)(now_ms() / 1000),
@@ -424,10 +460,20 @@ static void udp_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(200));
         }
 
+        aos_cal_tick();
+        aos_hmap_tick();
+
         int64_t t = now_ms();
 
         /* 값을 STM32 로 내보낸 직후에는 주기를 기다리지 않고 바로 알린다 */
         if (aos_ctrl_take_applied()) send_params(0);
+
+        /* 2026-10-24: STM32 0x05 (100 ms 전류 10점, 1초마다) → 서버 0x5C. heatmap 측정 중에는 생략 */
+        {
+            aos_cur_batch_t cb;
+            if (aos_uart_take_cur_batch(&cb) && !aos_hmap_active())
+                udp_push(AOS_CMD_CUR_BATCH, &cb, sizeof(cb));
+        }
 
         if (t - t_status >= AOS_STATUS_PERIOD_MS) {
             t_status = t;
@@ -464,9 +510,23 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+    /* 장치 ID — NVS 에서 읽고 UART0 콘솔(ID? / ID=n) 기동. Wi-Fi 전에. */
+    dev_id_cfg_t idc = { .dtype = AOS_DTYPE, .default_did = AOS_DID_DEFAULT,
+                         .model = "GTS-AOS", .fw = "0.3.0" };
+    dev_id_init(&idc);
+
     aos_uart_init();
+    aos_hmap_init();
     aos_ctrl_init();
     wifi_init_sta();
 
-    xTaskCreate(udp_task, "aos_udp", 6144, NULL, 5, NULL);
+    /* rx[1024] + tx f[1024] + cal 버퍼 — 1024 프레임으로 늘리며 스택도 늘림 */
+    /* DID 미할당(0)이면 UDP 를 띄우지 않는다 (서버가 DID 0 을 폐기).
+     * 시리얼 콘솔 ID=n 으로 설정하면 자동 재부팅된다.                   */
+    if (!dev_id_is_set()) {
+        ESP_LOGE(TAG, "DID not set — UDP task not started. Run: id_util.py set N");
+        return;
+    }
+
+    xTaskCreate(udp_task, "aos_udp", 8192, NULL, 5, NULL);
 }

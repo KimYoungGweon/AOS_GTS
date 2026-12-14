@@ -43,7 +43,7 @@ void FRQ_CAL_CTL();
 void MX_TIM4_Update(u16 period);
 void TIM4_OnOff(u8 value);
 void SPI2_Data_Send(u8 size, u8 *data);
-void UART2_Recover();
+void UART_PC_Recover();   /* 2026-10-17: PC 포트 = USART1 (내장 ESP32) */
 void MX_TIM4_Update(u16 period);
 void TIM4_OnOff(u8 value);
 void SPI1_Data_Send(u8 size, u8 *data);

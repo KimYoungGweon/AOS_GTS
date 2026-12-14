@@ -24,8 +24,19 @@ static const char *TAG = "AOS-UART";
 #define UART_PORT   ((uart_port_t)AOS_UART_PORT)
 
 static SemaphoreHandle_t s_lock;
+/* 캘리브레이션 (2026-09-27) */
+static uint8_t           s_cal_buf[AOS_UART_DATA_MAX];
+static uint16_t          s_cal_len;
+static uint32_t          s_cal_count;
+static bool              s_sense_on;
+static double            s_sense_sum;
+static float             s_sense_min, s_sense_max;
+static uint16_t          s_sense_n;
+static int64_t           s_last_cur_us;
 static SemaphoreHandle_t s_tx_lock;
 static aos_uart_state_t  s_st;
+static aos_cur_batch_t   s_cur_batch;      /* 2026-10-24 0x05 CUR_BATCH 마지막 묶음 */
+static bool              s_cur_batch_new;
 static int64_t           s_last_rx_us;
 static uint8_t           s_fail;
 
@@ -125,6 +136,58 @@ bool aos_uart_lf_mod_set(uint8_t type, uint8_t on, float amp, float frq)
 
 bool aos_uart_set_query(void)   { return uart_send(AOS_UART_SET_QUERY, NULL, 0); }
 
+bool aos_uart_send(uint8_t cmd, const uint8_t *data, uint16_t len)
+{
+    return uart_send(cmd, data, len);
+}
+
+static aos_uart_hook_t s_hook;
+void aos_uart_set_hook(aos_uart_hook_t fn) { s_hook = fn; }
+
+bool aos_uart_cal_write(const uint8_t *pl, uint16_t len)
+{
+    ESP_LOGI(TAG, "CAL_WRITE type=%u no=%u (%u byte)", pl[0], pl[1], len);
+    return uart_send(AOS_UART_CAL_WRITE, pl, len);
+}
+
+bool aos_uart_cal_query(uint8_t type)
+{
+    return uart_send(AOS_UART_CAL_QUERY, &type, 1);
+}
+
+uint32_t aos_uart_cal_reply(uint8_t *buf, uint16_t cap, uint16_t *len)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint16_t n = (s_cal_len < cap) ? s_cal_len : cap;
+    if (buf && n) memcpy(buf, s_cal_buf, n);
+    if (len) *len = n;
+    uint32_t c = s_cal_count;
+    xSemaphoreGive(s_lock);
+    return c;
+}
+
+void aos_uart_sense_begin(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_sense_sum = 0; s_sense_n = 0; s_sense_min = 0; s_sense_max = 0;
+    s_sense_on = true;
+    xSemaphoreGive(s_lock);
+}
+
+uint16_t aos_uart_sense_end(float *avg, float *mn, float *mx, uint32_t *age_ms)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_sense_on = false;
+    uint16_t n = s_sense_n;
+    if (avg) *avg = n ? (float)(s_sense_sum / n) : 0.0f;
+    if (mn)  *mn  = s_sense_min;
+    if (mx)  *mx  = s_sense_max;
+    if (age_ms) *age_ms = s_last_cur_us
+        ? (uint32_t)((esp_timer_get_time() - s_last_cur_us) / 1000) : 0xFFFFFFFFu;
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
 bool aos_uart_auto_status(bool on)
 {
     uint8_t v = on ? 1 : 0;
@@ -178,6 +241,33 @@ static void apply_frame(uint8_t cmd, const uint8_t *d, uint16_t size)
             s_st.tw_adc_n = rd_u16(&d[7]);
             s_st.hv_sense = rd_f32(&d[9]);
             s_st.cur_count++;
+            s_last_cur_us = esp_timer_get_time();
+            if (s_sense_on && s_sense_n < 0xFFFF) {        /* 캘리브레이션 HV_Vs 평균 */
+                float v = s_st.hv_sense;
+                if (!s_sense_n || v < s_sense_min) s_sense_min = v;
+                if (!s_sense_n || v > s_sense_max) s_sense_max = v;
+                s_sense_sum += v;
+                s_sense_n++;
+            }
+        }
+        break;
+
+    case AOS_UART_CUR_BATCH:
+        /* 2026-10-24: 0 u8 n, 1 u8 period_ms, 2 u32 tick, 6.. n × u16 (오래된 것 → 최신) */
+        if (size >= 6) {
+            uint8_t n = d[0];
+            if (n > AOS_CUR_BATCH_MAX) n = AOS_CUR_BATCH_MAX;
+            if (size >= (uint16_t)(6 + 2 * n)) {
+                s_cur_batch.ts        = (uint32_t)now_ms();
+                s_cur_batch.n         = n;
+                s_cur_batch.period_ms = d[1];
+                for (uint8_t i = 0; i < n; i++) s_cur_batch.cur[i] = rd_u16(&d[6 + 2 * i]);
+                for (uint8_t i = n; i < AOS_CUR_BATCH_MAX; i++) s_cur_batch.cur[i] = 0;
+                s_cur_batch_new = true;
+                if (n) { s_st.adc_p = s_cur_batch.cur[n - 1]; s_st.tw_adc_p = s_st.adc_p; }
+                s_st.cur_count++;
+                s_last_cur_us = esp_timer_get_time();
+            }
         }
         break;
 
@@ -186,6 +276,15 @@ static void apply_frame(uint8_t cmd, const uint8_t *d, uint16_t size)
         if (size >= 6) {
             s_st.adc_p = rd_u16(&d[0]);
             s_st.cv    = rd_f32(&d[2]);
+        }
+        break;
+
+    case AOS_UART_CAL_QUERY:
+        /* 보정 테이블 응답 — u8 type, u8 no, no × 6 byte. 그대로 보관, 서버로 그대로 */
+        if (size >= 2 && size <= sizeof(s_cal_buf)) {
+            memcpy(s_cal_buf, d, size);
+            s_cal_len = size;
+            s_cal_count++;
         }
         break;
 
@@ -198,7 +297,8 @@ static void apply_frame(uint8_t cmd, const uint8_t *d, uint16_t size)
     }
 
     if (cmd != AOS_UART_RECEIVED_OK && cmd != AOS_UART_SET_QUERY &&
-        cmd != AOS_UART_STATUS_QUERY && cmd != AOS_UART_CV_STATUS)
+        cmd != AOS_UART_STATUS_QUERY && cmd != AOS_UART_CV_STATUS &&
+        cmd != AOS_UART_CAL_QUERY && cmd != AOS_UART_CUR_BATCH)
         s_st.busy_count++;
     s_st.link_ok = true;
     s_st.rx_frames++;
@@ -268,7 +368,10 @@ static void aos_uart_rx_task(void *arg)
                     if (size) log_hex("RX←STM32 dat", data, size);
                 }
 #endif
-                if (!overflow) apply_frame(cmd, data, size);
+                if (!overflow) {
+                    apply_frame(cmd, data, size);
+                    if (s_hook) s_hook(cmd, data, size);   /* heatmap 중계 (aos_hmap.c) */
+                }
                 else           s_last_rx_us = esp_timer_get_time();
             } else {
                 ESP_LOGW(TAG, "checksum fail cmd=0x%02X size=%u", cmd, size);
@@ -306,8 +409,23 @@ bool aos_uart_init(void)
              AOS_UART_PORT, AOS_UART_BAUD, AOS_UART_TX_PIN, AOS_UART_RX_PIN,
              AOS_STM32_ENABLE ? "enabled" : "DISABLED");
 
-    xTaskCreate(aos_uart_rx_task, "aos_uart_rx", 4096, NULL, 6, NULL);
+    /* data[AOS_UART_DATA_MAX] 를 스택에 둔다 — 1024 로 늘리며 스택도 늘림 (2026-09-27) */
+    xTaskCreate(aos_uart_rx_task, "aos_uart_rx", 6144, NULL, 6, NULL);
     return true;
+}
+
+bool aos_uart_take_cur_batch(aos_cur_batch_t *out)
+{
+    bool got = false;
+    if (!out) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_cur_batch_new) {
+        *out = s_cur_batch;
+        s_cur_batch_new = false;
+        got = true;
+    }
+    xSemaphoreGive(s_lock);
+    return got;
 }
 
 void aos_uart_get(aos_uart_state_t *out)

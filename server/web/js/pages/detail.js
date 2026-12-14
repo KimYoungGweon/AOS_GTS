@@ -21,6 +21,52 @@ const SAMPLE_SETS = [
   [160, 400, 65, 100], [160, 450, 62, 50], [180, 500, 60, 200], [180, 550, 57, 150],
 ];
 
+// ── 그래프 y 범위 — 자동/수동 (2026-09-27: 기본 수동, 최대 5 V) ─────────────
+const YR_MAX = 5, YR_MIN = -5;
+const YR_DEF = { cur: { auto: false, lo: 0, hi: 5 }, gfc: { auto: false, lo: 0, hi: 4 } };
+function yrLoad(key) {
+  let v = null; try { v = JSON.parse(localStorage.getItem('gts.yr.' + key) || 'null'); } catch { /* */ }
+  return { ...YR_DEF[key], ...(v || {}) };
+}
+function yrSave(key, v) { try { localStorage.setItem('gts.yr.' + key, JSON.stringify(v)); } catch { /* */ } }
+// 머리줄에 넣을 HTML — 수동이면 최소·최대 입력이 보인다
+function yrHtml(key, pfx) {
+  return `<div class="row small" style="gap:6px" id="${pfx}Yr">
+    <div class="seg sm" role="group" aria-label="y 범위"><button type="button" data-yr="auto">자동</button><button type="button" data-yr="man">수동</button></div>
+    <span class="row" style="gap:4px" id="${pfx}YrMan">
+      <input type="number" id="${pfx}YrLo" step="0.1" min="${YR_MIN}" max="${YR_MAX}" style="width:62px;padding:3px 6px" aria-label="y 최소 (V)">
+      <span class="mute">~</span>
+      <input type="number" id="${pfx}YrHi" step="0.1" min="${YR_MIN}" max="${YR_MAX}" style="width:62px;padding:3px 6px" aria-label="y 최대 (V)">
+      <span class="mute">V</span></span></div>`;
+}
+// 연결 — get() 이 lineChart 에 넘길 {auto, yMin, yMax} 를 돌려준다
+function yrWire(ctx, key, pfx, onChange) {
+  const { $ } = ctx;
+  let v = yrLoad(key);
+  const paint = () => {
+    $(`#${pfx}Yr`).querySelectorAll('[data-yr]').forEach(b => b.classList.toggle('on', (b.dataset.yr === 'auto') === v.auto));
+    $(`#${pfx}YrMan`).style.visibility = v.auto ? 'hidden' : 'visible';
+    if (document.activeElement !== $(`#${pfx}YrLo`)) $(`#${pfx}YrLo`).value = v.lo;
+    if (document.activeElement !== $(`#${pfx}YrHi`)) $(`#${pfx}YrHi`).value = v.hi;
+  };
+  $(`#${pfx}Yr`).querySelectorAll('[data-yr]').forEach(b => b.addEventListener('click', () => {
+    v.auto = b.dataset.yr === 'auto'; yrSave(key, v); paint(); onChange();
+  }));
+  const num = (el, d) => { const x = parseFloat(el.value); return Number.isFinite(x) ? x : d; };
+  const apply = () => {
+    let lo = Math.max(YR_MIN, Math.min(YR_MAX, num($(`#${pfx}YrLo`), v.lo)));
+    let hi = Math.max(YR_MIN, Math.min(YR_MAX, num($(`#${pfx}YrHi`), v.hi)));
+    if (hi <= lo) { if (lo >= YR_MAX) lo = YR_MAX - 0.1; hi = Math.min(YR_MAX, lo + 0.1); }
+    v.lo = +lo.toFixed(3); v.hi = +hi.toFixed(3); yrSave(key, v); onChange();
+  };
+  [`#${pfx}YrLo`, `#${pfx}YrHi`].forEach(sel => {
+    $(sel).addEventListener('change', () => { apply(); paint(); });
+    $(sel).addEventListener('keydown', (e) => { if (e.key === 'Enter') { apply(); paint(); } });
+  });
+  paint();
+  return () => ({ auto: v.auto, yMin: v.lo, yMax: v.hi });
+}
+
 // 주소: #/detail/3 (1대) · #/detail/1,3,5 (여러 대 — 2026-09-23.02) · #/detail/3/auto
 export function parseIds(arg) {
   const ids = [];
@@ -122,8 +168,23 @@ function renderBadge(ctx, ds) {
 
 // ── 공통: AOS Current 링 / GFC 링 ──────────────────────────────────
 function makeSeries() {
-  const s = { aos: [], gfc: [], lastA: 0, lastG: 0 };
-  s.pushAos = (p) => { if (p && p[0] > s.lastA) { s.aos.push(p); s.lastA = p[0]; if (s.aos.length > 900) s.aos.shift(); } };
+  const s = { aos: [], gfc: [], hm: [], lastA: 0, lastG: 0 };
+  // 자동 측정: heatmap 한 장을 1점 100 ms 로 펼친 전류.  겹치면 새 장이 이긴다 (서버 live.push_hmap_curve 와 같게)
+  s.pushHm = (pts) => {
+    if (!pts?.length) return;
+    const t0 = pts[0][0];
+    while (s.hm.length && s.hm[s.hm.length - 1][0] >= t0) s.hm.pop();
+    for (const p of pts) s.hm.push(p);
+    if (s.hm.length > 8000) s.hm.splice(0, s.hm.length - 8000);
+  };
+  // 2026-10-24: 100 ms 전류 — tick 으로 [[t,V],…] 배열이 오고, /current 는 점 하나씩. 둘 다 받는다. 10분 = 6000점
+  const AOS_MAX = 6500;
+  const push1 = (p) => { if (p && p[0] > s.lastA) { s.aos.push(p); s.lastA = p[0]; } };
+  s.pushAos = (p) => {
+    if (!p) return;
+    if (Array.isArray(p[0])) p.forEach(push1); else push1(p);
+    if (s.aos.length > AOS_MAX) s.aos.splice(0, s.aos.length - AOS_MAX);
+  };
   s.pushGfc = (g) => {
     if (g && g.t > s.lastG) { s.gfc.push(g); s.lastG = g.t; if (s.gfc.length > 900) s.gfc.shift(); }
   };
@@ -138,8 +199,19 @@ async function loadSeries(id, s) {
   } catch (e) { toast(errMsg(e), 'err'); }
 }
 
-function stats(pts, span) {
-  const t0 = serverNow() - span;
+// 전류 그래프 시간축 (2026-09-27): 데이터가 끊기면 시간이 흐르지 않게 마지막 점에 멈춘다.
+//   마지막 점이 STALE_S 초 안이면 지금 시각(부드럽게 흐름), 아니면 마지막 점 = 오른쪽 끝.
+const STALE_S = 3;
+function curAnchor(...lists) {
+  let last = 0;
+  for (const l of lists) if (l && l.length) last = Math.max(last, l[l.length - 1][0]);
+  const now = serverNow();
+  if (!last || now - last <= STALE_S) return { now, nowLabel: null };
+  return { now: last, nowLabel: `마지막 ${fmtTime(last)}` };
+}
+
+function stats(pts, span, now) {
+  const t0 = (now ?? serverNow()) - span;
   const v = pts.filter(p => p[0] >= t0).map(p => p[1]);
   if (!v.length) return null;
   const avg = v.reduce((a, b) => a + b, 0) / v.length;
@@ -161,6 +233,9 @@ function paintCurState(ctx, d, series) {
     const last = series?.aos?.[series.aos.length - 1];
     empty = last ? `전류 수신 중이나 그래프 구간 밖 — 마지막 점 ${Math.round(serverNow() - last[0])}초 전`
                  : '전류 수신 중 — 첫 값을 기다리는 중';
+  } else if (c?.code === 'hmap') {
+    chip = ['ok', '자동 측정 · heatmap', c.reason || ''];
+    empty = '자동 측정 중 — 첫 heatmap 이 끝나면 전류가 그려집니다 (1점 = 100 ms)';
   } else if (c) {
     chip = ['warn', '전류값 미수신', c.reason || ''];
     empty = `전류값 미수신 — ${c.reason || ''}${c.last_valid_s != null ? ` · 마지막 정상 ${Math.round(c.last_valid_s)}초 전` : ''}`;
@@ -236,9 +311,9 @@ async function mountManual(ctx) {
           <span class="chip gray" id="curState" title="">확인 중</span>
           <div class="row ml-auto">
             <label class="small mute" for="span">표시 구간</label>
-            <select id="span"><option value="60">최근 60초</option><option value="120" selected>최근 120초</option>
+            <select id="span"><option value="10">최근 10초</option><option value="30">최근 30초</option><option value="60">최근 60초</option><option value="120" selected>최근 120초</option>
               <option value="300">최근 300초</option><option value="600">최근 600초</option></select>
-            <label class="row small dim" style="gap:6px"><input type="checkbox" id="autoScale" checked> 자동 스케일</label>
+            ${yrHtml('cur', 'cur')}
           </div>
         </div>
         <div class="row" style="align-items:flex-end;gap:26px;margin-bottom:6px;flex-wrap:wrap">
@@ -266,7 +341,7 @@ async function mountManual(ctx) {
         <div class="row" style="align-items:stretch;gap:20px;flex-wrap:wrap">
           <div class="inset grow" style="padding:12px 14px;min-width:320px">
             <div class="row" style="margin-bottom:4px"><span class="small mute">가스 농도 (TVOC 1) · 최근 10분</span>
-              <label class="row small dim" style="gap:5px;margin-left:10px" title="체크하면 0 ~ 4.0 V 로 고정"><input type="checkbox" id="gasFix"> 스케일 고정 (0~4 V)</label>
+              <span style="margin-left:10px">${yrHtml('gfc', 'gfc')}</span>
               <span class="ml-auto mono" style="font-size:20px;font-weight:600;color:var(--blue)" id="gNow">—</span><span class="small mute">V</span></div>
             <canvas class="chart" id="gfcChart" style="height:170px"></canvas>
           </div>
@@ -296,6 +371,10 @@ async function mountManual(ctx) {
         <button class="btn primary grow" id="applyAll" type="button" style="height:44px;font-size:14px">변경값 일괄 적용</button>
         <button class="btn" id="resetAll" type="button" style="height:44px" title="편집한 값을 버리고 장비 값으로">편집 취소</button>
         <button class="btn" id="reread" type="button" style="height:44px" title="장비에 현재 설정값을 다시 요청">다시 읽기</button>
+      </div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <button class="btn grow" id="biasBtn" type="button" style="height:40px;color:var(--warn-fg);border-color:var(--warn-line);background:var(--warn-bg)"
+          title="HV 를 200 V 로 올린 뒤 Bias 릴레이 3 초 ON → OFF → 원래 HV 로 (약 5 초)">Ion Detection Bias On</button>
       </div>
     </aside>
   </div>`;
@@ -417,6 +496,19 @@ async function mountManual(ctx) {
   });
   $('#applyAll').addEventListener('click', () => { const ks = changedKeys(); if (ks.length) send(ks); });
   $('#resetAll').addEventListener('click', () => { dirty.clear(); if (dev) onDevice(dev); });
+  $('#biasBtn').addEventListener('click', async (e) => {
+    const targets = ids;
+    if (!confirm(`AOS ${targets.map(id2).join(', ')} — Ion Detection Bias\n\nHV 를 200 V 로 올린 뒤 Bias 릴레이 3 초 ON, 원래 HV 로 돌아옵니다 (약 5 초).\n진행할까요?`)) return;
+    const b = e.currentTarget; b.disabled = true; b.dataset.busy = '1';
+    const ok = [], bad = [];
+    for (const i of targets) {
+      try { await post(`/api/aos/${i}/bias`, { op: 'pulse' }); ok.push(id2(i)); }
+      catch (err) { bad.push(`AOS ${id2(i)}: ${errMsg(err)}`); }
+    }
+    if (ok.length) toast(`Ion Detection Bias 시작 — AOS ${ok.join(', ')} (약 5 초)`, 'ok', 6000);
+    if (bad.length) toast(bad.join(' · '), 'err', 8000);
+    setTimeout(() => { delete b.dataset.busy; b.disabled = false; }, 5000);   // 시퀀스 동안 다시 누르지 않게
+  });
   $('#reread').addEventListener('click', async () => {
     try { await post(`/api/aos/${id}/params/query`); toast('장비에 설정값을 다시 요청했습니다'); }
     catch (e) { toast(errMsg(e), 'err'); }
@@ -462,32 +554,32 @@ async function mountManual(ctx) {
 
   let curEmpty = 'AOS Current 수신 없음 (AOS 오프라인)';
   $('#span').addEventListener('change', (e) => { span = +e.target.value; draw(); });
-  $('#autoScale').addEventListener('change', draw);
-  $('#gasFix').addEventListener('change', draw);
+  const curYr = yrWire(ctx, 'cur', 'cur', () => draw());
+  const gfcYr = yrWire(ctx, 'gfc', 'gfc', () => draw());
 
   function draw() {
-    const auto = $('#autoScale').checked;
     const now = serverNow();
-    // 자동 스케일 Off = 0 ~ 5 V 고정 (2026-09-23.02)
-    const curOpt = { span, auto, yMin: 0, yMax: 5, height: 320, emptyText: curEmpty, now };
+    // 시간축은 마지막 수신 점에 멈춘다 (데이터가 안 오면 흐르지 않음)
+    const an = curAnchor(...(multi ? ids.map(i => S.get(i).aos) : [s.aos]));
+    // y 범위: 기본 수동 0 ~ 5 V, 자동/수동 전환 (2026-09-27)
+    const curOpt = { span, ...curYr(), height: 320, emptyText: curEmpty, now: an.now, nowLabel: an.nowLabel };
     if (multi) curOpt.series = ids.map(i => ({ points: S.get(i).aos, color: color(i), label: `AOS ${id2(i)}` }));
     else curOpt.points = s.aos;
     lineChart($('#curChart'), curOpt);
     if (multi) {
       $('#curNow').textContent = '';
       $('#curStats').innerHTML = `<table class="mtbl"><tr><th></th><th>현재</th><th>최소</th><th>최대</th><th>평균</th><th>표준편차</th></tr>${ids.map(i => {
-        const st = stats(S.get(i).aos, span);
+        const st = stats(S.get(i).aos, span, an.now);
         return `<tr><td><span class="sw" style="background:${color(i)}"></span>AOS ${id2(i)}</td>${[st?.now, st?.min, st?.max, st?.avg].map(v => `<td>${fmt(v, 3)}</td>`).join('')}<td>${fmt(st?.sd, 4)}</td></tr>`;
       }).join('')}</table>`;
     } else {
-      const st = stats(s.aos, span);
+      const st = stats(s.aos, span, an.now);
       $('#curNow').textContent = st ? fmt(st.now, 3) : '—';
       $('#curStats').innerHTML = [['최소', st?.min], ['최대', st?.max], ['평균', st?.avg], ['표준편차', st?.sd]]
         .map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${fmt(v, k === '표준편차' ? 4 : 3)}</div></div>`).join('');
     }
-    // 가스 농도: 스케일 고정이면 0 ~ 4.0 V (2026-09-23.02)
-    const fix = $('#gasFix').checked;
-    const gOpt = { span: 600, now, color: '#6FA8DC', height: 170, emptyText: 'GFC 수신 없음', auto: !fix, yMin: 0, yMax: 4 };
+    // 가스 농도: 기본 수동 0 ~ 4 V (최대 5 V)
+    const gOpt = { span: 600, now, color: '#6FA8DC', height: 170, emptyText: 'GFC 수신 없음', ...gfcYr() };
     if (multi) gOpt.series = ids.map(i => ({ points: S.get(i).gfc.map(g => [g.t, g.volt1]), color: color(i), label: `GFC ${id2(i)}` }));
     else gOpt.points = s.gfc.map(g => [g.t, g.volt1]);
     lineChart($('#gfcChart'), gOpt);
@@ -544,6 +636,7 @@ async function mountManual(ctx) {
     const can = ctrlEnabled() && d.aos.online && !running;
     ctx.view.querySelectorAll('#ctrls input, #ctrls button').forEach(el => { el.disabled = !can; });
     $('#reread').disabled = !d.aos.online;
+    if (!$('#biasBtn').dataset.busy) $('#biasBtn').disabled = !can;
     paintCount();
     let lockHtml = lk.html(d.lock_aos, 'AOS');
     if (running) lockHtml = `<div class="lockbar other">AOS ${id2(running.id)} 측정 run #${running.aos.run.run_id} 진행 중 — 파라미터 변경 불가</div>`;
@@ -578,8 +671,7 @@ async function mountManual(ctx) {
 async function mountAuto(ctx) {
   const { id, $ } = ctx;
   $('#body').innerHTML = `
-  <div class="lockbar other" style="margin-bottom:14px">⚠ 장비로 측정 시작 명령(0x80)과 heatmap 업로드(0x86)는 아직 구현되지 않았습니다.
-    지금은 <b>&nbsp;측정 run 기록(DB)&nbsp;</b>만 만들어지며, heatmap 은 API 업로드로만 들어옵니다.</div>
+  <div id="devBar" style="margin-bottom:14px"></div>
   <div class="auto">
     <div class="col" style="gap:18px">
       <section class="panel">
@@ -591,9 +683,9 @@ async function mountAuto(ctx) {
           </div>
           <span class="label" style="margin-left:10px">측정 모드</span>
           <div class="modes" id="modes">
-            <label class="on"><input type="radio" name="mode" value="full8" checked> Full <span class="tiny mute">1600 HM · ≈8h</span></label>
-            <label><input type="radio" name="mode" value="hour1"> 1 hour <span class="tiny mute">256 HM</span></label>
-            <label><input type="radio" name="mode" value="fast"> Sample <span class="tiny mute">8 HM</span></label>
+            <label class="on"><input type="radio" name="mode" value="fast" checked> Sample <span class="tiny mute">8 HM</span></label>
+            <label title="장비 명령은 다음 단계 — 지금은 DB 기록만"><input type="radio" name="mode" value="hour1"> 1 hour <span class="tiny mute">256 HM · 준비 중</span></label>
+            <label title="장비 명령은 다음 단계 — 지금은 DB 기록만"><input type="radio" name="mode" value="full8"> Full <span class="tiny mute">1600 HM · 준비 중</span></label>
           </div>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:14px">
@@ -605,7 +697,7 @@ async function mountAuto(ctx) {
           <select id="airSel" style="max-width:280px"><option value="">(선택 안 함)</option></select>
           <label class="label" for="label">라벨</label><input type="text" id="label" style="width:180px" maxlength="80" placeholder="예: tol_0923_A">
         </div>
-        <details id="sampleBox" class="hidden" style="margin-top:12px">
+        <details id="sampleBox" style="margin-top:12px">
           <summary class="small dim" style="cursor:pointer">Sample 8조합 (HV · Frq · Duty · LFF)</summary>
           <div id="sampleSets" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:8px"></div>
         </details>
@@ -624,8 +716,9 @@ async function mountAuto(ctx) {
       </section>
 
       <section class="panel">
-        <div class="row" style="margin-bottom:6px"><h2>AOS Current</h2>
-          <span class="small mute">x축 최근 120초 · y축 V</span><span class="chip gray" id="curState">확인 중</span></div>
+        <div class="row" style="margin-bottom:6px;flex-wrap:wrap"><h2>AOS Current</h2>
+          <span class="small mute" id="curAxis">x축 최근 120초 · y축 V</span><span class="chip gray" id="curState">확인 중</span>
+          <span class="ml-auto">${yrHtml('cur', 'cur')}</span></div>
         <canvas class="chart" id="curChart" style="height:210px"></canvas>
         <div class="tiny mute mono" id="curAdc" style="margin-top:4px"></div>
       </section>
@@ -649,6 +742,7 @@ async function mountAuto(ctx) {
       <section class="panel">
         <div class="row" style="margin-bottom:8px"><h2>GFC 가스 농도</h2><span class="chip" id="gMode">—</span>
           <span class="ml-auto mono" style="font-size:18px;font-weight:600;color:var(--blue)" id="gNow">—</span></div>
+        <div class="row" style="margin-bottom:6px">${yrHtml('gfc', 'gfc')}</div>
         <canvas class="chart" id="gfcChart" style="height:130px"></canvas>
       </section>
       <section class="panel">
@@ -704,18 +798,49 @@ async function mountAuto(ctx) {
         return { hv: v[0], frq: v[1], duty: v[2], lff: v[3] };
       });
     }
+    if (body.mode !== 'fast' && !confirm(`${MODE_NAME[body.mode]} 은 아직 장비로 명령을 보내지 않습니다 (DB 기록만). 계속할까요?`)) return;
+    const btn = $('#startBtn'); btn.disabled = true; btn.textContent = '장비 확인 중…';
     try {
       const r = await post('/api/runs', body);
-      toast(`측정 run #${r.run_id} 시작 (${MODE_NAME[r.mode]}) — 장비 명령은 미구현`, 'warn', 6000);
+      toast(r.device_command === 'started'
+        ? `측정 run #${r.run_id} 시작 — 장비가 Sample ${r.expected_heatmaps}장 측정을 시작했습니다`
+        : `측정 run #${r.run_id} 기록 (${MODE_NAME[r.mode]}) — 장비 명령 없음`, r.device_command === 'started' ? 'ok' : 'warn', 6000);
       runId = r.run_id; await loadRun(); loadHistory();
-    } catch (e) { toast(errMsg(e), 'err', 6000); }
+    } catch (e) { toast(errMsg(e), 'err', 9000); }
+    finally { btn.textContent = '측정 시작'; paintRun(); }
   });
   const runAct = async (act, confirmMsg) => {
     if (!runId) return;
     if (confirmMsg && !confirm(confirmMsg)) return;
-    try { const r = await post(`/api/runs/${runId}/${act}`, {}); run = r; paintRun(); loadHistory(); toast(`run #${runId} ${STATUS_NAME[r.status]}`, 'ok'); }
-    catch (e) { toast(errMsg(e), 'err', 6000); }
+    try {
+      const r = await post(`/api/runs/${runId}/${act}`, {}); run = r; paintRun(); loadHistory();
+      const devNote = hm && hm.run_id === runId && act !== 'resume' ? ' — 장비는 지금 찍는 heatmap 을 마친 뒤 멈춥니다' : '';
+      toast(`run #${runId} ${STATUS_NAME[r.status]}${devNote}`, 'ok', devNote ? 6000 : 3000);
+    } catch (e) { toast(errMsg(e), 'err', 6000); }
   };
+  // 장비(STM32) 측정 상태 — run 과 따로 남아 있을 수 있다 (서버 재시작·예전 측정)
+  let hm = null;
+  const HM_NAME = { idle: '대기', running: '측정 중', paused: '일시정지', done: '완료', aborted: '중단' };
+  function paintDev(d) {
+    hm = d.aos.hmap || null;
+    const active = run && (run.status === 'running' || run.status === 'paused');
+    let html = '';
+    if (!d.aos.online) html = `<div class="lockbar lost">AOS ${id2(id)} 오프라인 — 측정을 시작할 수 없습니다</div>`;
+    else if (hm && (hm.state === 'running' || hm.state === 'paused') && !hm.run_id && !active) {
+      html = `<div class="lockbar other row" style="gap:10px">장비에 이전 측정이 ${HM_NAME[hm.state]} 상태로 남아 있습니다 (${hm.done}/${hm.total})
+        <button class="btn sm danger ml-auto" type="button" id="devAbort">장비 측정 중단</button></div>`;
+    } else if (hm && (hm.state === 'running' || hm.state === 'paused')) {
+      html = `<div class="lockbar free">장비 ${HM_NAME[hm.state]} · ${hm.done}/${hm.total} 장 · 경과 ${fmtDur(hm.elapsed_s)}
+        ${hm.state === 'running' ? ' · 측정 중에는 AOS Current 가 오지 않습니다 (STM32 가 heatmap 에 전념)' : ''}${hm.error ? ` · <span style="color:var(--err-fg)">${esc(hm.error)}</span>` : ''}</div>`;
+    }
+    $('#devBar').innerHTML = html;
+    $('#devAbort')?.addEventListener('click', async () => {
+      if (!confirm('장비에 남아 있는 측정을 중단할까요?')) return;
+      try { await post(`/api/aos/${id}/hmap/abort`, {}); toast('장비에 중단을 보냈습니다 — 지금 1장을 마친 뒤 멈춥니다', 'ok', 6000); }
+      catch (e) { toast(errMsg(e), 'err', 6000); }
+    });
+  }
+  const fmtDur = (sec) => sec === null || sec === undefined ? '—' : sec < 60 ? `${Math.round(sec)} s` : `${Math.floor(sec / 60)}분 ${Math.round(sec % 60)}초`;
   $('#pauseBtn').addEventListener('click', () => runAct(run?.status === 'paused' ? 'resume' : 'pause'));
   $('#finishBtn').addEventListener('click', () => runAct('finish', '측정을 종료하고 저장할까요? (받은 heatmap 까지만 저장됩니다)'));
   $('#abortBtn').addEventListener('click', () => runAct('abort', '측정을 중단할까요? 재개할 수 없습니다.'));
@@ -765,6 +890,7 @@ async function mountAuto(ctx) {
       ['라벨', run.label || '—'],
       ['시작', fmtShort(run.started_at)],
       ['재개 횟수', run.resume_count],
+      ['장비 상태', hm && hm.run_id === run.run_id ? `${HM_NAME[hm.state] || hm.state} ${hm.done}/${hm.total}` : (run.mode === 'fast' ? '—' : 'DB 기록만')],
       ['시작한 곳', `${run.control_source} · ${run.requested_by || ''}`],
       ['상태', STATUS_NAME[run.status]],
     ].map(([k, v]) => `<div><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join('');
@@ -807,18 +933,36 @@ async function mountAuto(ctx) {
   }
 
   let curEmpty = 'AOS Current 수신 없음';
+  const curYr = yrWire(ctx, 'cur', 'cur', () => draw());
+  const gfcYr = yrWire(ctx, 'gfc', 'gfc', () => draw());
+  // 자동 측정 중(또는 1초 전류보다 heatmap 이 최근)이면 heatmap 전류를 그린다
+  const useHm = () => {
+    const act = hm && (hm.state === 'running' || hm.state === 'paused');
+    const lh = s.hm.length ? s.hm[s.hm.length - 1][0] : 0, la = s.aos.length ? s.aos[s.aos.length - 1][0] : 0;
+    return act || (lh && lh > la);
+  };
   function draw() {
-    lineChart($('#curChart'), { points: s.aos, span: 120, height: 210, emptyText: curEmpty, now: serverNow() });
-    lineChart($('#gfcChart'), { points: s.gfc.map(g => [g.t, g.volt1]), span: 600, now: serverNow(), color: '#6FA8DC', height: 130, emptyText: 'GFC 수신 없음' });
+    const H = useHm();
+    $('#curAxis').textContent = H ? 'heatmap 측정값 · 1점 = 100 ms (CV 바깥 · LFV 안쪽 순서) · x축 최근 120초 · y축 V'
+                                  : 'x축 최근 120초 · y축 V';
+    const pts = H ? s.hm : s.aos;
+    const an = curAnchor(pts);                       // heatmap 사이(≈17 s)나 끊겼을 때 시간이 흐르지 않게
+    lineChart($('#curChart'), { points: pts, span: 120, height: 210,
+      emptyText: H ? '자동 측정 중 — 첫 heatmap 을 기다리는 중 (1장 ≈ 17 초)' : curEmpty,
+      now: an.now, nowLabel: an.nowLabel, ...curYr() });
+    lineChart($('#gfcChart'), { points: s.gfc.map(g => [g.t, g.volt1]), span: 600, now: serverNow(), color: '#6FA8DC', height: 130, emptyText: 'GFC 수신 없음', ...gfcYr() });
   }
 
   await loadSeries(id, s);
+  try { (await get(`/api/aos/${id}/hmap-current?sec=600`)).points.forEach(p => s.pushHm([p])); } catch { /* 구버전 서버 */ }
   draw(); loadHistory(); paintRun(); loadRecent(true);
   ctx.cleanups.push(onResize($('#curChart'), draw));
 
   return {
     async tick(m, d) {
       curEmpty = paintCurState(ctx, d, s);
+      paintDev(d);
+      if (m.hcur?.[id]) s.pushHm(m.hcur[id]);
       if (m.aos?.[id]) s.pushAos(m.aos[id]);
       if (m.gfc?.[id]) s.pushGfc(m.gfc[id]);
       draw();

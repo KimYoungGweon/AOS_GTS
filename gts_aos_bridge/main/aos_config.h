@@ -1,10 +1,23 @@
 /*
  * aos_config.h — AOS Bridge (ESP32) 빌드 설정
  *
- * 하드웨어는 gts_gfc_udp 와 같은 ESP32 모듈이다 — LED·UART2 핀 동일.
- * 다른 것은 UART 속도(38400)와 SIZE 필드 폭(2 byte)뿐이다.
+ * ★ 2026-10-17 — 대상 하드웨어는 Main Controller 보드 **AOS Control_V_2_0_0A**
+ *   (FTLAB 회로자산 schematic id 8816, 2026-09-28) 에 **내장된 ESP-WROOM-32** 다.
+ *   더 이상 GFC 와 같은 외장 모듈이 아니다.
  *
- * STM32 펌웨어 근거: DOC/FAIMs_H753_V1_6_1_TWIN/Core/Src/MyWork/UART_PC.c
+ *   ESP32 핀        네트      상대
+ *   GPIO17 U2TXD    ESP_TX  → STM32 PA10 (USART1_RX, LQFP100 핀 69)
+ *   GPIO16 U2RXD    ESP_RX  ← STM32 PA9  (USART1_TX, 핀 68)
+ *   GPIO1/3 U0      TX0/RX0 → 5핀 헤더 "9"(CON5): 1 RX0 · 2 TX0 · 3 EN · 4 IO0 · 5 GND
+ *                   (USB-UART 칩 없음 — id_util / 플래시는 USB-TTL 어댑터를 헤더에 연결)
+ *   EN              1k 풀업(21) + 104(34), IO0 10k 풀업(32)
+ *   GPIO32/33       미연결 — ESP32 쪽 LED 없음 (AOS_LED_ENABLE 0)
+ *   보드 LED        STM32 PB7=RED, PB8=GREEN (0x92 NET_STATUS 로 GREEN 점멸)
+ *
+ *   STM32 F/W 는 PC 프로토콜을 USART1(38400) 로 옮겼다 (DOC/AOS_H753_V1_Single,
+ *   2026-10-17). V1.7 보드처럼 J_PC(USART2) 에 외장 모듈을 꽂는 구성은 더 이상 안 맞는다.
+ *
+ * STM32 펌웨어 근거: DOC/AOS_H753_V1_Single/Core/Src/MyWork/UART_PC.c
  *                    (명령 코드는 Core/Src/Header/command.h)
  */
 #pragma once
@@ -27,7 +40,7 @@
  * **같은 IP 를 받는다**. 그러면 상향(HELLO/센서)은 멀쩡히 올라오는데
  * 서버가 보내는 하향 명령만 엉뚱한 보드로 가거나 사라진다.
  * 겉보기에는 정상이라 제일 찾기 어려운 고장이다.                      */
-#define AOS_HOSTNAME           "gts-aos-01"
+#define AOS_HOSTNAME_PREFIX    "gts-aos"     /* hostname = "gts-aos-" + DID 두 자리 */
 
 /* 고정 IP. 필요할 때만 1 로 바꾼다.
  *
@@ -51,34 +64,60 @@
 /* ── 장치 주소 (DTYPE, DID) ─────────────────────────────────────────
  * DTYPE 1 = AOS. DID 는 1~20 — 콘솔 P1 에서 고르는 ID 와 같아야 한다.   */
 #define AOS_DTYPE               1
-#define AOS_DID                 1
+#define AOS_DID_DEFAULT         0   /* NVS 에 값이 없을 때만 (0=미할당 → UDP 시작 안 함). 실제 값은 dev_id_get() */
 
 /* ── 상향 주기 ──────────────────────────────────────────────────── */
 #define AOS_HELLO_PERIOD_MS     10000
 #define AOS_STATUS_PERIOD_MS    1000
 
-/* ── LED (GFC 와 동일 핀) ───────────────────────────────────────── */
-#define AOS_PIN_LED_RED         32      /* 출력 상태   */
-#define AOS_PIN_LED_GREEN       33      /* 서버 연결   */
-#define AOS_LED_TICK_MS         100
+/* ── LED ────────────────────────────────────────────────────────────
+ * V2.0.0A 내장 ESP32 는 GPIO32/33 이 어디에도 안 붙어 있다 → 0.
+ * 외장 모듈(GFC 와 같은 보드)에 올릴 때만 1 로. 서버 연결 표시는 LED 와 무관하게
+ * 0x92 NET_STATUS 로 STM32 에 보내 보드 GREEN LED(PB8) 가 점멸한다.           */
+#define AOS_LED_ENABLE          0
+#define AOS_PIN_LED_RED         32      /* 출력 상태   (AOS_LED_ENABLE 1 일 때만) */
+#define AOS_PIN_LED_GREEN       33      /* 서버 연결   (AOS_LED_ENABLE 1 일 때만) */
+#define AOS_LED_TICK_MS         100     /* ctrl 태스크 주기 — LED 를 꺼도 쓴다 */
 
-/* ── STM32 UART2 ─────────────────────────────────────────────────────
+/* ── STM32 ↔ ESP32 UART2 ──────────────────────────────────────────────
  * ★ GFC 와 다른 점
- *   - Baud 38400 — STM32 main.c 의 huart2.Init.BaudRate = 38400
+ *   - Baud 38400 — STM32 main.c 의 huart1.Init.BaudRate = 38400 (V2: USART1=PC 포트)
  *   - SIZE 필드가 2 byte LE. STM32 의 TxMSG_PC() 가 size%256, size/256 을
  *     항상 내보내고 수신 상태기계도 eCMD_SIZE1/eCMD_SIZE2 를 거친다.
  *     1 byte 로 파싱하면 프레임이 통째로 어긋난다.
- * 핀은 GFC 와 같다 (동일 모듈).                                        */
+ * 핀 17/16 은 V2 보드 배선(ESP_TX/ESP_RX ↔ STM32 PA10/PA9) 그대로 — 외장 모듈 때와 같다. */
 #define AOS_STM32_ENABLE        1
 #define AOS_UART_PORT           2
 #define AOS_UART_TX_PIN         17
 #define AOS_UART_RX_PIN         16
 #define AOS_UART_BAUD           38400
 
-/* 수신 프레임 DATA 버퍼. 이 브리지가 쓰는 응답은 0x02(32 byte),
- * 0x03(21 byte), 0x22(28 byte) 정도다. Heatmap 일괄(0x86, 8576 byte)은
- * 범위 밖이므로 버퍼를 넘는 프레임은 바이트만 세어 흘려보내고 동기를 지킨다. */
-#define AOS_UART_DATA_MAX       256
+/* 수신/송신 프레임 DATA 버퍼. 응답은 0x02(32 byte), 0x03(21 byte), 0x22(28 byte),
+ * 보정 테이블 0xA1(2 + 6 × no, 101 point = 608 byte). Heatmap 일괄(0x86, 8576 byte)은
+ * 범위 밖이므로 버퍼를 넘는 프레임은 바이트만 세어 흘려보내고 동기를 지킨다.
+ * 2026-09-27: 256 → 1024 (보정 테이블).                                            */
+#define AOS_UART_DATA_MAX       1024
+
+/* ── 캘리브레이션 (2026-09-27, DOC/GTS_CAL_API.md) ───────────────────
+ * 서버 0x47 CAL_WRITE → STM32 0xA0, 0x48 CAL_QUERY → STM32 0xA1 → 0x49,
+ * 0x4A CAL_SENSE_Q → STM32 0x03 의 HV_Vs 평균 → 0x4B.
+ *
+ * ★ AOS_CAL_NO_MAX = STM32 의 CAL_NO (CAL_CTL.h).
+ *   2026-09-27 STM32 F/W 가 CAL_NO 101 + 0xA0 검사로 바뀌어 101 로 올렸다.
+ *   옛 STM32 F/W(CAL_NO 40, 검사 없음)에는 40 을 넘겨 보내면 안 된다 —
+ *   실제 한도는 서버 .env GTS_CAL_NO_MAX 가 정한다 (STM32 를 올린 뒤 101 로).   */
+#define AOS_CAL_NO_MAX              101
+#define AOS_CAL_QUERY_TIMEOUT_MS    1000    /* 0xA1 응답 대기. 넘으면 버린다 (서버가 재요청) */
+#define AOS_CAL_SENSE_MAX_MS        2000    /* HV_Vs 평균 창 상한 */
+#define AOS_CAL_MODE_TIMEOUT_MS     60000   /* 이만큼 보정 명령이 없으면 CAL_MODE 자동 해제 */
+
+/* ── heatmap 중계 (aos_hmap.c, 2026-09-27) ─────────────────────────
+ * 0x86 (16×11 = 360 byte) 을 서버 ACK 까지 보관·재전송. 장당 ~17 s 이므로
+ * 32 칸이면 서버가 9분 끊겨도 잃지 않는다 (RAM ~33 KB).                     */
+#define AOS_HMAP_QUEUE_N            32
+#define AOS_HMAP_RESEND_MS          1500
+/* 마지막 0x86 뒤 이 시간 동안은 측정 중으로 본다 (0x8E 를 못 받았을 때 대비) */
+#define AOS_HMAP_ACTIVE_HOLD_MS     40000
 
 /* ── UART 진단 ───────────────────────────────────────────────────────
  * 1 이면 STM32 로 보내고 받는 프레임을 전부 hex 로 찍는다.
