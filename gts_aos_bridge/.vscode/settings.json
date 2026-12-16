@@ -1,5 +1,13 @@
 {
-    "idf.currentSetup": "/Users/vdskim/.espressif/v6.1/esp-idf",
-    "idf.flashType": "UART",
-    "idf.port": "/dev/tty.usbserial-0001"
+  "idf.currentSetup": "/Users/vdskim/.espressif/v6.1/esp-idf",
+  "idf.flashType": "UART",
+  "idf.adapterTargetName": "esp32s3",
+  "idf.buildPath": "${workspaceFolder}/build_s3",
+  "idf.port": "/dev/tty.usbserial-0001",
+  "clangd.path": "/Users/vdskim/.espressif/tools/esp-clangd/esp-21.1.3_20260408/esp-clangd/bin/clangd",
+  "clangd.arguments": [
+    "--background-index",
+    "--query-driver=**",
+    "--compile-commands-dir=/Users/vdskim/Git_Repository/AOS_GTS/gts_aos_bridge/build_s3"
+  ]
 }

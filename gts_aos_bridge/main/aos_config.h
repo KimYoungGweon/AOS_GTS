@@ -1,10 +1,20 @@
 /*
- * aos_config.h — AOS Bridge (ESP32) 빌드 설정
+ * aos_config.h — AOS Bridge (ESP32 / ESP32-S3) 빌드 설정
  *
- * ★ 2026-10-17 — 대상 하드웨어는 Main Controller 보드 **AOS Control_V_2_0_0A**
- *   (FTLAB 회로자산 schematic id 8816, 2026-09-28) 에 **내장된 ESP-WROOM-32** 다.
- *   더 이상 GFC 와 같은 외장 모듈이 아니다.
+ * ★ 2026-12-15 — 한 소스로 두 보드를 지원한다. 핀맵은 빌드 타겟으로 갈린다.
  *
+ *   타겟      보드                              모듈                STM32         빌드
+ *   esp32s3   AOS_MAIN_CTL_V3 (회로자산 12244)  ESP32-S3-MINI-1-N8  STM32G474     idf.py -B build_s3 -D SDKCONFIG=sdkconfig.s3 set-target esp32s3 build
+ *   esp32     AOS Control_V_2_0_0A (8816)       ESP-WROOM-32        STM32H753     idf.py set-target esp32 build
+ *
+ *   [V3 · esp32s3]  ESP32-S3 핀   네트      상대
+ *   IO17 (U1TXD)   ESP_TX  → STM32G474 PA10 (USART1_RX, LQFP64 핀 44)
+ *   IO18 (U1RXD)   ESP_RX  ← STM32G474 PA9  (USART1_TX, 핀 43)
+ *   TXD0/RXD0 (IO43/44)   → 5핀 헤더 W_J1: 1 RX0 · 2 TX0 · 3 EN · 4 IO0 · 5 GND  (V2 와 같은 배열)
+ *   EN 10k 풀업(W_R1)+105(W_C2), IO0 10k 풀업(W_R2). USB D+/D- 미연결 → 플래시·id_util 은 USB-TTL 어댑터
+ *   LED 없음 (보드 LED 는 STM32 PB7=RED, PB6=GREEN ← 0x92 NET_STATUS)
+ *
+ *   [V2 · esp32]  (2026-10-17) **AOS Control_V_2_0_0A** 에 내장된 ESP-WROOM-32.
  *   ESP32 핀        네트      상대
  *   GPIO17 U2TXD    ESP_TX  → STM32 PA10 (USART1_RX, LQFP100 핀 69)
  *   GPIO16 U2RXD    ESP_RX  ← STM32 PA9  (USART1_TX, 핀 68)
@@ -64,6 +74,7 @@
 /* ── 장치 주소 (DTYPE, DID) ─────────────────────────────────────────
  * DTYPE 1 = AOS. DID 는 1~20 — 콘솔 P1 에서 고르는 ID 와 같아야 한다.   */
 #define AOS_DTYPE               1
+#define AOS_FW_VERSION          "0.4.0"   /* HELLO·ID? 에 실림. 2026-12-15 V3(esp32s3) 지원 */
 #define AOS_DID_DEFAULT         0   /* NVS 에 값이 없을 때만 (0=미할당 → UDP 시작 안 함). 실제 값은 dev_id_get() */
 
 /* ── 상향 주기 ──────────────────────────────────────────────────── */
@@ -87,9 +98,21 @@
  *     1 byte 로 파싱하면 프레임이 통째로 어긋난다.
  * 핀 17/16 은 V2 보드 배선(ESP_TX/ESP_RX ↔ STM32 PA10/PA9) 그대로 — 외장 모듈 때와 같다. */
 #define AOS_STM32_ENABLE        1
+#if CONFIG_IDF_TARGET_ESP32S3
+/* V3 보드 — ESP32-S3-MINI-1. UART1 을 GPIO 매트릭스로 IO17/IO18 에 건다 (회로자산 12244 W_U1). */
+#define AOS_BOARD_NAME          "V3/esp32s3"
+#define AOS_UART_PORT           1
+#define AOS_UART_TX_PIN         17
+#define AOS_UART_RX_PIN         18
+#elif CONFIG_IDF_TARGET_ESP32
+/* V2 보드 — ESP-WROOM-32. UART2 기본 핀 IO17/IO16 (회로자산 8816). */
+#define AOS_BOARD_NAME          "V2/esp32"
 #define AOS_UART_PORT           2
 #define AOS_UART_TX_PIN         17
 #define AOS_UART_RX_PIN         16
+#else
+#error "gts_aos_bridge: unsupported IDF target — set-target esp32s3 (V3) or esp32 (V2)"
+#endif
 #define AOS_UART_BAUD           38400
 
 /* 수신/송신 프레임 DATA 버퍼. 응답은 0x02(32 byte), 0x03(21 byte), 0x22(28 byte),

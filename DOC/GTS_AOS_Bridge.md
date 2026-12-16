@@ -27,6 +27,7 @@
 > (`AOS_LED_ENABLE 0`) 서버 연결 상태는 `0x92` 로 STM32 에 보내 보드 GREEN(PB8) 이 점멸한다.
 > UART0 는 5핀 헤더 "9"(RX0·TX0·EN·IO0·GND) 로만 나오므로 플래시·`id_util` 은 USB-TTL 어댑터를 쓴다.
 > STM32 F/W 도 PC 프로토콜을 USART2→USART1 로 옮겼다. 자세한 것은 `DOC/AOS_ESP32_Bridge.md`.
+> **2026-12-15** V3 보드(AOS_MAIN_CTL_V3, ESP32-S3-MINI-1 + STM32G474)도 같은 소스 — esp32s3 타겟이면 UART1 IO17/IO18, fw 0.4.0. 빌드·핀맵은 `DOC/AOS_ESP32_Bridge.md` 2026-12-15 절.
 다른 것은 UART 속도와 SIZE 필드 폭뿐이다.
 
 | | GFC (`gts_gfc_udp`) | AOS (`gts_aos_bridge`) |

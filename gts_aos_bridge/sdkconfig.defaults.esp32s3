@@ -1,0 +1,2 @@
+# V3 보드 ESP32-S3-MINI-1-N8 (8 MB flash). esp32s3 타겟일 때만 적용된다.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y

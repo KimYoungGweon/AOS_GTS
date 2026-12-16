@@ -1,0 +1,2 @@
+# gts_aos_bridge — 공통 기본값 (sdkconfig(V2·esp32) 는 전부 IDF 기본값이었음, 2026-12-15)
+# 타겟은 빌드 명령으로 고른다 (CMakeLists.txt 머리 참조).

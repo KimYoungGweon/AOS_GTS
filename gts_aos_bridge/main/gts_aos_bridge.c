@@ -12,6 +12,7 @@
  * 측정(Twin scan / heatmap)은 범위 밖이다.
  * 2026-09-27: 웹 자동 캘리브레이션용 0x46~0x4B 추가 (aos_cal.c, fw 0.2.0).
  * 2026-09-27: heatmap 측정 중계 0x50~0x5B 추가 (aos_hmap.c, fw 0.3.0).
+ * 2026-12-15: V3 보드(ESP32-S3-MINI-1, STM32G474) 지원 — 타겟별 핀맵 aos_config.h (fw 0.4.0).
  *
  * 역할 분담
  *   aos_proto.c : UDP 프레임 조립/해석 (GFC 와 동일 규격, 순수 함수)
@@ -190,7 +191,7 @@ static void send_hello(void)
     aos_hello_t h;
     memset(&h, 0, sizeof(h));
     snprintf(h.model, sizeof(h.model), "GTS-AOS");
-    snprintf(h.fw,    sizeof(h.fw),    "0.3.0");
+    snprintf(h.fw,    sizeof(h.fw),    AOS_FW_VERSION);
     esp_read_mac(h.mac, ESP_MAC_WIFI_STA);
     h.dtype  = AOS_DTYPE;
     h.did    = dev_id_get();
@@ -511,8 +512,9 @@ void app_main(void)
     ESP_ERROR_CHECK(ret);
 
     /* 장치 ID — NVS 에서 읽고 UART0 콘솔(ID? / ID=n) 기동. Wi-Fi 전에. */
+    ESP_LOGI(TAG, "AOS Bridge fw %s board %s (target %s)", AOS_FW_VERSION, AOS_BOARD_NAME, CONFIG_IDF_TARGET);
     dev_id_cfg_t idc = { .dtype = AOS_DTYPE, .default_did = AOS_DID_DEFAULT,
-                         .model = "GTS-AOS", .fw = "0.3.0" };
+                         .model = "GTS-AOS", .fw = AOS_FW_VERSION };
     dev_id_init(&idc);
 
     aos_uart_init();

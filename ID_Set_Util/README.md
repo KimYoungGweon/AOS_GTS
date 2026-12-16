@@ -29,7 +29,7 @@ WiFi 는 NVS 에 저장되며, 없으면 펌웨어의 `wifi_secrets.h` 값을 �
 `-p` 생략 시 usbserial/CP210x 포트를 자동으로 고른다. `idf.py monitor` 가 같은 포트를
 잡고 있으면 먼저 닫을 것.
 
-**Main Controller V2 보드(내장 ESP32)** 는 USB-UART 칩이 없다. 5핀 헤더 "9" (1 RX0 · 2 TX0 · 3 EN · 4 IO0 · 5 GND)
+**Main Controller V2 보드(내장 ESP32)·V3 보드(내장 ESP32-S3)** 는 USB-UART 칩이 없다. 5핀 헤더 (V2 "9" / V3 "W_J1", 배열 동일: 1 RX0 · 2 TX0 · 3 EN · 4 IO0 · 5 GND)
 에 3.3 V USB-TTL 어댑터를 연결해 같은 포트로 쓴다 (어댑터 TX→RX0, RX→TX0, RTS→EN, DTR→IO0). 
 자세한 것은 `DOC/AOS_ESP32_Bridge.md` 4절.
 

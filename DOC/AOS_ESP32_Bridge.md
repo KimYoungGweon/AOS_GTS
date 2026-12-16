@@ -95,3 +95,71 @@ LCD 가 J_PC(USART2, 9600) 로 나가게 되므로, J_PC 에 LCD 를 쓰지 않�
 - UDP `0x5C AOS_CMD_BIAS` (S→A 4 B: u8 op, pad[3]) → STM32 UART `0x91 CMD_BIAS_ONOFF [op]`, UART 송신 뒤 ACK (op > 2 는 RANGE)
 - op 0 = 릴레이 Off · 1 = On · 2 = Bias 시퀀스 (HV 200 V → 릴레이 3 s → 원래 HV, STM32 `Hmap_Bias_Reset`)
 - 서버 `POST /api/aos/{id}/bias {op: pulse|on|off}` (측정·캘리브레이션 중 거부), 웹 장비 상세 수동 제어 패널 버튼
+
+
+---
+
+## [완료] 2026-12-15 — V3 보드(ESP32-S3-MINI-1, STM32G474) 지원 (fw 0.4.0)
+
+> 새 AOS Controller **AOS_MAIN_CTL_V3** (FTLAB 회로자산 프로젝트 6437, 시트 [12244] _2_MCU, 2026-11-30).
+> 질의응답으로 확정: **한 소스·타겟별 핀맵** / model `GTS-AOS` 유지·fw `0.4.0` / **프로토콜 무변경**(이식만).
+
+### 1. 도면 확인 (W_U1 · W_J1 넷리스트)
+
+| ESP32-S3 핀 | 네트 | 상대 | V2 대비 |
+|---|---|---|---|
+| IO17 (UART1 TX) | ESP_TX | STM32G474 **PA10** = USART1_RX (LQFP64 핀 44) | 같은 번호 |
+| IO18 (UART1 RX) | ESP_RX | STM32G474 **PA9** = USART1_TX (핀 43) | **16 → 18** |
+| TXD0 / RXD0 (IO43/44) | TX0 / RX0 | 5핀 헤더 **W_J1**: 1 RX0 · 2 TX0 · 3 EN · 4 IO0 · 5 GND | 헤더 배열 동일 |
+| EN / IO0 | ESP_EN / IO0_EN | W_R1·W_R2 10k 풀업, W_C2 105 | |
+| USB D+/D- (IO19/20) | — | 미연결 | 플래시·id_util 은 USB-TTL 어댑터 (V2 와 같음) |
+| 그 외 GPIO | — | 미연결 | LED 없음 (보드 LED = STM32 PB7 RED, **PB6 GREEN**) |
+
+모듈 ESP32-S3-MINI-1-**N8** → flash 8 MB (PSRAM 없음). 3V3 는 +3.3V_D 공용.
+
+### 2. 수정 내용 (`gts_aos_bridge`)
+
+| 파일 | 변경 |
+|---|---|
+| `main/aos_config.h` | 머리 주석에 V3/V2 두 보드 표. `#if CONFIG_IDF_TARGET_ESP32S3` → **UART1, TX 17 / RX 18**, `AOS_BOARD_NAME "V3/esp32s3"`; `ESP32` → UART2, 17/16, `"V2/esp32"`; 그 외 타겟은 `#error`. `AOS_FW_VERSION "0.4.0"` 신설 |
+| `main/gts_aos_bridge.c` | HELLO·`ID?` fw 를 `AOS_FW_VERSION` 으로, 부팅 로그 `AOS Bridge fw 0.4.0 board V3/esp32s3 (target esp32s3)` |
+| `CMakeLists.txt` | 빌드 명령 주석 |
+| `sdkconfig.defaults` / `sdkconfig.defaults.esp32s3` | 신설. 기존 `sdkconfig`(esp32) 는 전부 IDF 기본값이었음을 확인. S3 는 `CONFIG_ESPTOOLPY_FLASHSIZE_8MB` |
+| `.vscode/settings.json` | `idf.adapterTargetName esp32s3`, `idf.buildPath build_s3` |
+| `.gitignore` | `build_s3/`, `sdkconfig.s3*` |
+
+프로토콜(UDP 0x40~0x5C, UART 0x02/0x03/0x05/0x2A/0x52/0x91/0x92/0xA0/0xA1, 0x80 계열)·baud 38400·2 byte SIZE·`dev_id.c` 콘솔 모두 **무변경**.
+S3 의 UART0 기본 핀이 모듈 TXD0/RXD0(IO43/44) 이라 콘솔(`dev_id.c`, UART_NUM_0)도 그대로 헤더로 나온다.
+
+### 3. 빌드 (ESP-IDF v6.1, 둘 다 통과·경고 0)
+
+```bash
+cd gts_aos_bridge
+# V3 (ESP32-S3) — 별도 build 폴더·sdkconfig 로 V2 설정과 섞이지 않게
+idf.py -B build_s3 -D SDKCONFIG=sdkconfig.s3 set-target esp32s3 build
+idf.py -B build_s3 -D SDKCONFIG=sdkconfig.s3 -p /dev/tty.usbserial-0001 flash monitor
+# V2 (ESP32) — 기존 그대로
+idf.py set-target esp32 build
+```
+
+- S3 앱 0xCB3F0 B (1 MB 파티션 21 % 여유), esp32 앱 0xCB530 B. 바이너리 문자열로 `V3/esp32s3` / `V2/esp32` 각각 들어간 것 확인.
+- `set-target` 은 처음 한 번만. 이후는 `idf.py -B build_s3 -D SDKCONFIG=sdkconfig.s3 build` 로 충분.
+
+### 4. V3 보드 플래시·설정 절차
+
+1. USB-TTL 어댑터(3.3 V) → **W_J1**: TX→1 RX0, RX→2 TX0, RTS→3 EN, DTR→4 IO0, GND→5. (V2 헤더 "9" 와 같은 배열)
+2. 위 S3 `flash monitor` → 부팅 로그 `board V3/esp32s3`, `DID NOT SET` 경고
+3. `cd ID_Set_Util && python3 id_util.py check`(`FW=0.4.0`) → `set N` → `wifi`
+4. STM32G474 F/W(`AOS_G474_V3`) 올린 뒤: 브리지 로그에 `0x02` 응답, 보드 **GREEN(PB6)** 0.5 s 점멸이면 경로 OK
+
+### 5. 실보드 확인 현황 / 남은 일
+
+| 항목 | 상태 |
+|---|---|
+| esp32s3 / esp32 빌드 | ✅ |
+| V3 보드 플래시 (W_J1, USB-TTL) | 미실시 |
+| `id_util.py check` / `set N` / `wifi` | 미실시 |
+| 브리지 ↔ STM32G474 0x02 응답, GREEN(PB6) | 미실시 |
+
+- ⚠️ V3 STM32 는 **12-bit DAC** — 웹 캘리브레이션 서버 쪽 풀스케일(`HV_DAC_FS` 등) 보드별 설정은 `AOS_G474_V3_FW.md` 후속 그대로 남아 있음 (브리지는 테이블을 해석하지 않으므로 무관)
+- 0x03 device 바이트는 V3 도 0x02 — 서버에서 V3 를 구분하려면 별도 결정 필요

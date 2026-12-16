@@ -133,3 +133,32 @@ Command-line arguments:  -os macosx -ws cocoa -arch x86_64 -keyring /Users/vdski
 
 !ENTRY com.st.stm32cube.ide.mcu.ide 1 1 2026-11-29 13:03:56.501
 !MESSAGE Started RMI Server, listening on port 41337
+!SESSION 2026-12-15 07:22:51.551 -----------------------------------------------
+eclipse.buildId=Version 1.18.1
+java.version=21.0.3
+java.vendor=Eclipse Adoptium
+BootLoader constants: OS=macosx, ARCH=x86_64, WS=cocoa, NL=ko_KR
+Framework arguments:  -keyring /Users/vdskim/.eclipse_keyring
+Command-line arguments:  -os macosx -ws cocoa -arch x86_64 -keyring /Users/vdskim/.eclipse_keyring
+
+!ENTRY com.st.stm32cube.ide.mcu.informationcenter 1 1 2026-12-15 07:23:47.256
+!MESSAGE Log4j2 initialized with config file /Users/vdskim/Git_Repository/AOS_GTS/.metadata/.log4j2.xml
+
+!ENTRY com.st.stm32cube.ide.mcu.ide 1 1 2026-12-15 07:23:52.993
+!MESSAGE Started RMI Server, listening on port 41337
+
+!ENTRY org.eclipse.cdt.core 1 0 2026-12-15 07:24:43.187
+!MESSAGE Indexed 'AOS_G474_V3' (42 sources, 111 headers) in 3.81 sec: 11,812 declarations; 89,945 references; 0 unresolved inclusions; 1 syntax errors; 2 unresolved names (0.002%)
+!SESSION 2026-12-16 12:54:34.652 -----------------------------------------------
+eclipse.buildId=Version 1.18.1
+java.version=21.0.3
+java.vendor=Eclipse Adoptium
+BootLoader constants: OS=macosx, ARCH=x86_64, WS=cocoa, NL=ko_KR
+Framework arguments:  -keyring /Users/vdskim/.eclipse_keyring
+Command-line arguments:  -os macosx -ws cocoa -arch x86_64 -keyring /Users/vdskim/.eclipse_keyring
+
+!ENTRY com.st.stm32cube.ide.mcu.informationcenter 1 1 2026-12-16 12:55:06.709
+!MESSAGE Log4j2 initialized with config file /Users/vdskim/Git_Repository/AOS_GTS/.metadata/.log4j2.xml
+
+!ENTRY com.st.stm32cube.ide.mcu.ide 1 1 2026-12-16 12:55:16.028
+!MESSAGE Started RMI Server, listening on port 41337
